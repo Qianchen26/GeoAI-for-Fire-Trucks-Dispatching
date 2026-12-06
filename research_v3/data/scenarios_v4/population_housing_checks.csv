@@ -1,0 +1,10 @@
+check,value,passed,note
+county totals equal rule 2 (max relative error),2.329857897305899e-16,True,
+nothing negative (min of every numeric column),0.0,True,
+capacity never exceeded (max dwellings over capacity),1.0000000000000002,True,
+remaining undeveloped acres never negative (min),0.0,True,
+dwellings left unallocated (sum over scenarios),0.0,True,
+"no push, no capacity: shares equal the corrected surface's (max abs difference)",6.938893903907228e-18,True,
+"no push, with capacity: max abs share difference",0.011088552130768493,,
+"run time per scenario, mean (s)",0.14818415067774648,,
+rows and file size (MB),132.737333,,"18,310,185 rows, 5,897 blocks kept"

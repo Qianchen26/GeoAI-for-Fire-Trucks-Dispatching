@@ -1,0 +1,8 @@
+method,metric,value,ci_low,ci_high,n
+naive A: block persistence,allocation_error,0.3865437433071021,,,58
+naive C: land only,allocation_error,0.6251906103986182,,,58
+simple model: Poisson regression,allocation_error,0.3780197783067966,,,58
+corrected surface: boosted trees x group multipliers,allocation_error,0.2434664479555437,,,58
+corrected surface: boosted trees x group multipliers minus naive A: block persistence,difference_in_allocation_error,-0.1430772953515583,-0.2338331173828435,-0.0434652400409265,58
+corrected surface: boosted trees x group multipliers minus naive C: land only,difference_in_allocation_error,-0.3817241624430745,-0.4818469903230245,-0.2649783027103032,58
+corrected surface: boosted trees x group multipliers minus simple model: Poisson regression,difference_in_allocation_error,-0.1345533303512528,-0.2225651636153716,-0.0278603447655927,58

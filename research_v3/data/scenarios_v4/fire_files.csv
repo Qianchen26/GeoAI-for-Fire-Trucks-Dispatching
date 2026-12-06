@@ -1,0 +1,11 @@
+file,one_row_is,rows,columns
+fire_rates.csv,"reading x outcome definition x rate group x class, fitted on 2012-2025",88,9
+fire_new_housing_ratio.csv,outcome definition x dwelling subset: rate of age 0-9 over all classes,4,9
+fire_tract_factors.csv,"tract x outcome definition x reading, fitted on 2012-2025",348,8
+fire_tract_predictions.parquet,"tract x outcome definition x method, test period 2019-2025",812,5
+fire_reporting_coverage.csv,department x year (months covered) or tract x period x weighting (coverage share),2214,5
+fire_age_reading_check.csv,"subset x construction decade, or one summary row per subset and variant",30,23
+fire_dispatch_link.csv,line x rate group x age class of the FY2025 structure-fire calls,75,10
+fire_validation.csv,test x method x outcome definition x subset x metric,117,10
+fire_defaults_used.csv,missing value x place where a stand-in value was used,19,8
+fire_files.csv,output file,10,4

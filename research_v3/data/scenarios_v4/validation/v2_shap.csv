@@ -1,0 +1,17 @@
+rank,feature,mean_abs_shap,start_state_feature,outcome_column
+1,undeveloped_acres,1.0624656165317747,True,False
+2,undeveloped_share,0.5362867287914309,True,False
+3,distance_major_road_m,0.4586861928906992,True,False
+4,dwellings,0.293778634054866,True,False
+5,dwellings_3km,0.2463597756295094,True,False
+6,dwellings_per_acre,0.2443728037341634,True,False
+7,new_dwellings_prior_block,0.1781422752284348,True,False
+8,new_dwellings_prior_3km,0.1707568323248789,True,False
+9,distance_motorway_m,0.1638323961921172,True,False
+10,dwellings_1km,0.149055400796225,True,False
+11,new_dwellings_prior_1km,0.1036258058584355,True,False
+12,distance_downtown_m,0.0858496584419732,True,False
+13,distance_other_municipality_m,0.0850309935885927,True,False
+14,land_acres,0.0786129836247489,True,False
+15,distance_city_limits_m,0.0274874533211712,True,False
+16,inside_city_limits,0.0006797039462816,True,False

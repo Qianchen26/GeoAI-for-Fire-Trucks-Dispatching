@@ -1,0 +1,10 @@
+part,metric,call_class,value,low,high,note
+1,observed class total,structure_fire,385.0,347.325,415.575,sampled mean 384.4
+1,observed class total,other_fire,5162.0,5005.325,5280.7,sampled mean 5168.1
+1,observed class total,ems_other,37309.0,36880.65,37706.175,sampled mean 37310.2
+2,tract share Pearson r,ems_other,0.9998709776409391,,,58 tracts
+2,tract share TVD,ems_other,0.0037966564337384096,,,58 tracts
+2,tract share Pearson r,other_fire,0.9992353741681063,,,58 tracts
+2,tract share TVD,other_fire,0.007938197317042529,,,58 tracts
+3,24-hour profile TVD,all,0.001987981634376877,,,all classes pooled
+4,structure-fire tract permutation p,structure_fire,0.14978502149785022,,,TVD 0.0345; 385 recorded vs 7687 sampled fires; 10000 samples of 7687 drawn from the recorded shares

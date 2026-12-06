@@ -1,0 +1,71 @@
+part,name,value
+1,ref_low_trend M_F_2025,6.696195732933855
+1,ref_low_trend M_F_2045,6.689533888524282
+1,ref_low_trend D_F_2025,1.8727090830584876
+1,ref_low_trend D_F_2045,1.8727123213412826
+1,ref_low_trend delta_M_F,-0.006661844409573625
+1,ref_low_trend delta_D_F,3.2382827950261373e-06
+1,ref_low_core M_F_2025,6.696195732933855
+1,ref_low_core M_F_2045,6.689533888524282
+1,ref_low_core D_F_2025,1.8727090830584876
+1,ref_low_core D_F_2045,1.8727123213412826
+1,ref_low_core delta_M_F,-0.006661844409573625
+1,ref_low_core delta_D_F,3.2382827950261373e-06
+1,ref_low_west M_F_2025,6.696195732933855
+1,ref_low_west M_F_2045,6.689533888524282
+1,ref_low_west D_F_2025,1.8727090830584876
+1,ref_low_west D_F_2045,1.8727123213412826
+1,ref_low_west delta_M_F,-0.006661844409573625
+1,ref_low_west delta_D_F,3.2382827950261373e-06
+1,ref_med_trend M_F_2025,6.696195732933855
+1,ref_med_trend M_F_2045,6.885633117581011
+1,ref_med_trend D_F_2025,1.8727090830584876
+1,ref_med_trend D_F_2045,1.933527161168191
+1,ref_med_trend delta_M_F,0.18943738464715576
+1,ref_med_trend delta_D_F,0.06081807810970341
+1,ref_med_core M_F_2025,6.696195732933855
+1,ref_med_core M_F_2045,6.792858077869475
+1,ref_med_core D_F_2025,1.8727090830584876
+1,ref_med_core D_F_2045,1.895919708158551
+1,ref_med_core delta_M_F,0.09666234493561987
+1,ref_med_core delta_D_F,0.023210625100063442
+1,ref_med_west M_F_2025,6.696195732933855
+1,ref_med_west M_F_2045,6.898438592474706
+1,ref_med_west D_F_2025,1.8727090830584876
+1,ref_med_west D_F_2045,1.925519786245102
+1,ref_med_west delta_M_F,0.20224285954085097
+1,ref_med_west delta_D_F,0.052810703186614294
+1,ref_high_trend M_F_2025,6.696195732933855
+1,ref_high_trend M_F_2045,7.116446016073771
+1,ref_high_trend D_F_2025,1.8727090830584876
+1,ref_high_trend D_F_2045,2.001111124375879
+1,ref_high_trend delta_M_F,0.4202502831399153
+1,ref_high_trend delta_D_F,0.1284020413173912
+1,ref_high_core M_F_2025,6.696195732933855
+1,ref_high_core M_F_2045,6.9315132854791
+1,ref_high_core D_F_2025,1.8727090830584876
+1,ref_high_core D_F_2045,1.927018127515801
+1,ref_high_core delta_M_F,0.23531755254524445
+1,ref_high_core delta_D_F,0.05430904445731333
+1,ref_high_west M_F_2025,6.696195732933855
+1,ref_high_west M_F_2045,7.121937994486338
+1,ref_high_west D_F_2025,1.8727090830584876
+1,ref_high_west D_F_2045,1.9675117922081204
+1,ref_high_west delta_M_F,0.4257422615524824
+1,ref_high_west delta_D_F,0.09480270914963285
+2,steps,24576.0
+2,finite,1.0
+2,episodes,100.0
+2,ppo_cost,12.297638365118093
+2,no_action_cost,29.929528972055625
+3,sampled_calls,4290.0
+3,replayed_calls,4267.0
+3,first_unit_min_arrived,3830.0
+3,first_unit_min_median,8.497836132308333
+3,first_unit_min_p90,17.181967441614997
+3,first_suppression_min_arrived,3047.0
+3,first_suppression_min_median,8.282103525550001
+3,first_suppression_min_p90,14.433203441646667
+0,"(1) No-Action: ref_high_west M_F worsens more than ref_low_trend, delta D_F non-zero",1.0
+0,"(2) 20,000-step PPO: no NaN, total cost on ref_high_west below No-Action",1.0
+0,"(3) 30-day DES: replay without error, arrival summary",1.0

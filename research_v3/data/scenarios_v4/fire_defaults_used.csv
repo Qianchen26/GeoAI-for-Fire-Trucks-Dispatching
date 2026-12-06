@@ -1,0 +1,20 @@
+what_was_missing,where,unit,checks,checks_with_replacement,largest_count,largest_share_touched,used_instead
+department weights of a tract (no fire in the weight years),"tract_year_coverage, weights 2012-2025",tracts,1,0,0,0.0,weights of the nearest tract with fires
+department weights of a tract (no fire in the weight years),"tract_year_coverage, weights 2012-2018",tracts,1,0,0,0.0,weights of the nearest tract with fires
+coverage of a tract-year,"attach_coverage, weights 2012-2025",building-years,1,0,0,0.0,1.0
+coverage of a tract-year,"attach_coverage, weights 2012-2018",building-years,1,0,0,0.0,1.0
+test / fit coverage ratio of a tract,hindcast_predictions,tracts,2,0,0,0.0,1.0
+exposure of a group and class that has fires,"fit_rates, pooled",groups x classes,34,0,0,0.0,rate 0 (fires drop out)
+rate of a group and class (no fit exposure),"expected_by_tract, pooled",building-years,60,0,0,0.0,rate 0
+exposure of a group and class that has fires,"fit_rates, age_class",groups x classes,62,0,0,0.0,rate 0 (fires drop out)
+rate of a group and class (no fit exposure),"expected_by_tract, age_class",building-years,118,0,0,0.0,rate 0
+neighbours' observed / expected ratio,tract_factors,tracts,636,0,0,0.0,1.0
+exposure of a group and class that has fires,"fit_rates, era_class",groups x classes,48,0,0,0.0,rate 0 (fires drop out)
+rate of a group and class (no fit exposure),"expected_by_tract, era_class",building-years,90,0,0,0.0,rate 0
+age-curve rate of a bin without fires (log of 0),"age_reading_check, houses, building fires",age bins,1,0,0,0.0,1e-12 before taking the log
+age-curve rate of a building-year's bin,"age_reading_check, houses, building fires",building-years,16,0,0,0.0,0
+age-curve rate of a bin without fires (log of 0),"age_reading_check, houses, all structure fires",age bins,1,0,0,0.0,1e-12 before taking the log
+age-curve rate of a building-year's bin,"age_reading_check, houses, all structure fires",building-years,16,0,0,0.0,0
+age-curve rate of a bin without fires (log of 0),"age_reading_check, all dwellings, all structure fires",age bins,1,0,0,0.0,1e-12 before taking the log
+age-curve rate of a building-year's bin,"age_reading_check, all dwellings, all structure fires",building-years,16,0,0,0.0,0
+2012-2024 coverage of a tract,dispatch_tract_shares,tracts,1,0,0,0.0,1.0

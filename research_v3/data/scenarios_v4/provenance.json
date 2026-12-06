@@ -1,0 +1,220 @@
+{
+  "sections": {
+    "archive": {
+      "archive_dir": "research_v3/archive/scenarios_0be7af4",
+      "baseline_commit": "0be7af407c1d1e61bfacbaf3607ebeb628591ed8",
+      "code_commit": "0be7af407c1d1e61bfacbaf3607ebeb628591ed8",
+      "code_files_sha256": {
+        "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "acceptance.py": "71021d5829309a59340da12eef9de1b810bfe75804cbb199006ddce1216bdc27",
+        "call_generator.py": "e4187c4b3cdcf0dc58164bd095d2fcdf2effb6a985b0f7294a8a394129e4314f",
+        "call_rates.py": "02e7e18b6c4d18b23758d6fbeec69c1977f175ec30dbb1bd64aad5f3bafe30fd",
+        "fire_rates.py": "021975817352ed799af18911327065eb84beb50dae6d476fe98fcd38f355fdee",
+        "housing_stock.py": "7ebe71a2c7cb7aa8be2dadef295c90109f55e6cac62dbef720c09e046035e549",
+        "landing.py": "73dd76807b11bac5b77a4b09d3e5a23f4ff909e22982a36bd915fdc2e9a145f3",
+        "population_housing.py": "9c1975ce367d8a03efee6d481e0b2a539c53b8cf05ef9a1eacc63de4d43ed1bd",
+        "quick_fire_xgb.py": "5f956f36262301cdab1df32cb99110dccf71a6efd0ab03a246f68aaf6a6bae01",
+        "scenario_runs.py": "e4d61b5d42b3c1d27e783b5bdeb885539ad8a1330b4739e71d5e974553744457",
+        "scenario_table.py": "79db599924ac75048d1a5dd9187d18cdc34af139a1826223b6113200c4dc350b",
+        "simulator_link.py": "7bd23ca5c32d3d5b1ba8e1195c1224c7b4c10763446922489a1f8ac5bc14921a"
+      },
+      "code_uncommitted_changes": true,
+      "copy_command": "cp -Rp research_v3/data/scenarios research_v3/archive/scenarios_0be7af4",
+      "legacy_dir": "research_v3/data/scenarios",
+      "written_at": "2026-12-06T00:59:22"
+    },
+    "call_generator": {
+      "code_commit": "8a50a2f59835c1f9378bab9f18c2f558a4be3310",
+      "code_files_sha256": {
+        "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "acceptance.py": "5d8e37b6f71ba8d7ab19dcf7f0a0cded39544f30c6912d5362d995bd5ca423da",
+        "call_generator.py": "a1a94201362ac90673819a2381a03f1d095a9e97a77c8ed34635a621b9e9f4f2",
+        "call_rates.py": "02e7e18b6c4d18b23758d6fbeec69c1977f175ec30dbb1bd64aad5f3bafe30fd",
+        "fire_rates.py": "668a6e0b4448e1c867c5eff8df691c65d4bd1f573fddeb6c931ed3fab3f3919b",
+        "housing_stock.py": "7ebe71a2c7cb7aa8be2dadef295c90109f55e6cac62dbef720c09e046035e549",
+        "landing.py": "7e153f8ca2806155ffa00988e0a7d7f3e2f633e06d03dfa5f50647972cbefd9e",
+        "population_housing.py": "35d60683a3d37c8fb6697c8da9f9b88c6b97d25770028440526f79e05f59ea89",
+        "quick_fire_xgb.py": "5f956f36262301cdab1df32cb99110dccf71a6efd0ab03a246f68aaf6a6bae01",
+        "scenario_table.py": "73bd4336de973befb426ef64c27d96ecdd000fb2737234ec3d93c522a5f0a80b",
+        "validate_scenarios.py": "947b31e42e5a3f1018e952dc986e9f14de62a61a5605f7a14905e12c24c91939"
+      },
+      "code_uncommitted_changes": true,
+      "outputs": {
+        "block_demand_weights.parquet": "a1c4639c5a10ad4d739e6f22485075fbb81f3b0063f31a812ecf93bf820c5586",
+        "demand_rates.parquet": "99fbfcaf162ef883465116f713c9ddc28b948101700697c78def3e9a8b8722d6",
+        "diurnal_profiles.parquet": "ba396a1fae4578b09a49b29b12a3ea3d51a056cdb24c7af521b6a9e933aa4dc4",
+        "sample_calls_ref_high_west_2045.parquet": "5a28dd6dcb42ebd9f62048852bfa10ed06d89c24e039670766207849aa50552d",
+        "sample_calls_ref_med_trend_2025.parquet": "ae732845cb372edfa2fd27c805b2a6c3c502d9a7d0e7ada3fe145a8cc1cb5254"
+      },
+      "written_at": "2026-12-06T05:18:59"
+    },
+    "inputs": {
+      "code_commit": "0be7af407c1d1e61bfacbaf3607ebeb628591ed8",
+      "code_files_sha256": {
+        "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "acceptance.py": "0cfb140f1346311f4ed4e0f410ed991392030cc1fc16f392346eee90a0f11fc6",
+        "call_generator.py": "e4187c4b3cdcf0dc58164bd095d2fcdf2effb6a985b0f7294a8a394129e4314f",
+        "call_rates.py": "02e7e18b6c4d18b23758d6fbeec69c1977f175ec30dbb1bd64aad5f3bafe30fd",
+        "fire_rates.py": "021975817352ed799af18911327065eb84beb50dae6d476fe98fcd38f355fdee",
+        "housing_stock.py": "7ebe71a2c7cb7aa8be2dadef295c90109f55e6cac62dbef720c09e046035e549",
+        "landing.py": "f4a39e54382bea0cf7e5a6e589a9bc995617d621a1bc77441a7401a3287eb034",
+        "population_housing.py": "9c1975ce367d8a03efee6d481e0b2a539c53b8cf05ef9a1eacc63de4d43ed1bd",
+        "quick_fire_xgb.py": "5f956f36262301cdab1df32cb99110dccf71a6efd0ab03a246f68aaf6a6bae01",
+        "scenario_runs.py": "e4d61b5d42b3c1d27e783b5bdeb885539ad8a1330b4739e71d5e974553744457",
+        "scenario_table.py": "79db599924ac75048d1a5dd9187d18cdc34af139a1826223b6113200c4dc350b",
+        "simulator_link.py": "7bd23ca5c32d3d5b1ba8e1195c1224c7b4c10763446922489a1f8ac5bc14921a"
+      },
+      "code_uncommitted_changes": true,
+      "files": {
+        "data/raw/alachua_parcels/address_points.csv": "c62b95ee978d6e8cdd484c059c4ddf035c19f8f224a6c5029d8ab9549f473092",
+        "data/raw/gnv_alachua/alachua_drive.graphml": "d59a55efdc8064352cf38285ccabdf495b36dabe382aef545d7eecd4ffcee64e",
+        "data/raw/gnv_alachua/alachua_e911_road_centerlines.gpkg": "16a4d0fdcee6bc77d0df1f780c897504c75349b4d91cc70491be92c007ef938b",
+        "data/raw/gnv_alachua/alachua_municipalities.gpkg": "7caef0e47eacec3f78b7761330e05d59e37ab8a6b942aab7f84369ab6e63f417",
+        "data/raw/gnv_alachua/alachua_population_pep_2010_2024.csv": "83ac7f27d4424ec6ca10b5c94cfb97c4a0aa1ef36f7a0308b5a259d91184bc03",
+        "data/raw/gnv_alachua/bebr_alachua_projections_2026.csv": "f3102b932a91cb7d86ff3f58eb6ffdc5f1a5d2afa2a7378c91bcb61b985a2555",
+        "data/raw/gnv_alachua/census2010_blocks_alachua.csv": "bf67ae8d3e6866375f9105c27d3422c48dcf1d88c6d4d8d5b5236af4f9ebd3a8",
+        "data/raw/gnv_alachua/census2010_urban_areas_alachua_bbox.gpkg": "7ec3e534011aa4b3079ee54741badc1a15c18ea2042c57c8a6097fb9199d5b97",
+        "data/raw/gnv_alachua/census2020_blocks_alachua.gpkg": "0b94022c18ffa76239b4b661be2b100aca1d2a6ccf3e83e856389debfba1dbc2",
+        "data/raw/gnv_alachua/census2020_urban_areas_alachua_bbox.gpkg": "3c876e4cc322ad443152f15c7fc25a3d8bd4df8fa2383fd00922a253de997d75",
+        "data/raw/gnv_alachua/gainesville_annexation_history.gpkg": "8312c9d215b8a82adf00684d24699031b660d557730222954e40a24d4a758690",
+        "data/raw/gnv_alachua/gainesville_city_limits_2026.gpkg": "f3643a4c4eca7dc5aecbcd6effd63904abab6f4b3a7fa50658fd324f2a6b178b",
+        "data/raw/growth/gainesville_fire_rescue_responses.parquet": "9075ce1c170f754065e589c102c618013bca49adfb09679e521724dbd51664b7",
+        "data/raw/nfirs_alachua/2012_basicincident.csv": "ebc229d27195abfdb52e7798bc6a8f8a36ff81914f1970aa3d6acac7b4774c76",
+        "data/raw/nfirs_alachua/2013_basicincident.csv": "fb8668699dd83fea20c0cfd0543543263cacd82326a75cb13153731bdc195e89",
+        "data/raw/nfirs_alachua/2014_basicincident.csv": "338a91d0a966e1900608ef2290333df28c9cd7ea3e9f0ba4d258bae388b2e05c",
+        "data/raw/nfirs_alachua/2015_basicincident.csv": "59d24dae2e6a30dee8d4d994425558a78d32d9d9c8f8afb76e9197efef5b3370",
+        "data/raw/nfirs_alachua/2016_basicincident.csv": "bf217a433447b5f33673d15ae4a70d4024940d004a1653c73e7b05c1ba50499e",
+        "data/raw/nfirs_alachua/2017_basicincident.csv": "bc7bb7fe5be9fd234636fd5a7a5e6f1709fdbb049c646d00bfcef089139ce17b",
+        "data/raw/nfirs_alachua/2018_basicincident.csv": "109f48791cc0a8250468ea17443d0e5b8afbe99aab06dd5720ad9f86141498f2",
+        "data/raw/nfirs_alachua/2019_basicincident.csv": "81f0a09de0ef3ad371b7ba71ed28297686dcdd9861326eaa6a573eeff9a8a43b",
+        "data/raw/nfirs_alachua/2020_basicincident.csv": "929c29668b9db2ce188cf49a820442c3f4906bc92183c68abadd19990cdc5e28",
+        "data/raw/nfirs_alachua/2021_basicincident.csv": "5dd6d49ed04aa0e5fbde3ac35d6f9d112d68938a7da34984b9e078644f23d40c",
+        "data/raw/nfirs_alachua/2022_basicincident.csv": "83428cc735a52c6cfa2fbbc218905cdaa2aa69516e820c29c9e7565fa09cecd6",
+        "data/raw/nfirs_alachua/2023_basicincident.csv": "fda034a3ea94b05708b0a68cf40f2f61687795a6853c6bf80f99b841c8534940",
+        "data/raw/nfirs_alachua/2024_basicincident.csv": "63a0ba30a899d06b64a11adda2e2178f0f47f3268802c15c43086ee933ea1bc0",
+        "data/raw/nfirs_alachua/2025_basicincident.csv": "aa0e59daef324c50ef1a2c2b298893437739722739dbad146393064690657d7b",
+        "research_v3/data/building_fires.parquet": "03c7001f8f7d96c2250b179d8bca390e9a095cd8ddf6158942e7c4801788f1ec",
+        "research_v3/data/calibration/assembly_per_fire.csv": "42b4ba2331874df9024d087c04fee98f2f9c15310e65b06679a662ec3bb63490",
+        "research_v3/data/calibration/fit_days_in_service.csv": "ea7109c287d0effe0e7f7a965856e84d721252527fca4619e52b17342d0d3f0b",
+        "research_v3/data/calibration/fit_roster.csv": "2a422d91ef3e52397cccf7b3e20dc63e9ae1cc93c91597534e87ae621e4fc4df",
+        "research_v3/data/call_codes.csv": "53af7f9b9f02ef2065c38e4fdcc7149eae8456a81e7f92d559868efb27a5f330",
+        "research_v3/data/response_matrix.csv": "914338ed50159dbe342d214308b9b608ac079738cb345bc452d4acb49a39be66",
+        "research_v3/data/scenarios/housing_stock.parquet": "e806ba357d3006c6bb693e1aecd5e4ac0e0964bed1de8f34b11e37b612c98df5",
+        "research_v3/data/unit_responses.parquet": "aca34ab4eaf96b4775bdd1b64014aa3393199c01ecb64a9c20616dbe3a987340",
+        "research_v3/data/units.csv": "a858084b4e02fea2673e31af3f00381401071a7e572bf91b53b1750e4d966a8e"
+      },
+      "landing_random_seed": 20261124,
+      "written_at": "2026-12-06T01:49:55"
+    },
+    "landing": {
+      "chosen_settings": {
+        "learning_rate": 0.01,
+        "max_depth": 8,
+        "max_iter": 1000
+      },
+      "code_commit": "0be7af407c1d1e61bfacbaf3607ebeb628591ed8",
+      "code_files_sha256": {
+        "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "acceptance.py": "07a42efdf822f81efeff76d4743c0ba89548bd673f99818b91b7c2987dd5eb65",
+        "call_generator.py": "e4187c4b3cdcf0dc58164bd095d2fcdf2effb6a985b0f7294a8a394129e4314f",
+        "call_rates.py": "02e7e18b6c4d18b23758d6fbeec69c1977f175ec30dbb1bd64aad5f3bafe30fd",
+        "fire_rates.py": "021975817352ed799af18911327065eb84beb50dae6d476fe98fcd38f355fdee",
+        "housing_stock.py": "7ebe71a2c7cb7aa8be2dadef295c90109f55e6cac62dbef720c09e046035e549",
+        "landing.py": "7e153f8ca2806155ffa00988e0a7d7f3e2f633e06d03dfa5f50647972cbefd9e",
+        "population_housing.py": "9c1975ce367d8a03efee6d481e0b2a539c53b8cf05ef9a1eacc63de4d43ed1bd",
+        "quick_fire_xgb.py": "5f956f36262301cdab1df32cb99110dccf71a6efd0ab03a246f68aaf6a6bae01",
+        "scenario_runs.py": "e4d61b5d42b3c1d27e783b5bdeb885539ad8a1330b4739e71d5e974553744457",
+        "scenario_table.py": "79db599924ac75048d1a5dd9187d18cdc34af139a1826223b6113200c4dc350b",
+        "simulator_link.py": "7bd23ca5c32d3d5b1ba8e1195c1224c7b4c10763446922489a1f8ac5bc14921a"
+      },
+      "code_uncommitted_changes": true,
+      "hindcast_cut_parcels": 7483,
+      "outputs": {
+        "block_zones.csv": "e8f11dcb59bbdf676605157e183f630f93877a513921f39044b4550c4fe7576d",
+        "landing_blocks.parquet": "03f17d2bc59f08a3532975af8f0cb2cadff7d6f1b3e90607c5399a7d7e4b91d3",
+        "landing_calibration.csv": "030ce87b46b1a499fac71e10924527044e17f309330dbadc681174ecd5714f3a",
+        "landing_files.csv": "da3b0f2aee1606c456e2aae886f3b53d3fd16312415be20388195842b32c44ea",
+        "landing_hindcast_model.joblib": "bef7c8b610a4d87e315dba711c1c0e8b35549775898f4e632836d510140bb437",
+        "landing_potential.parquet": "9a90e547a1582ed230f948525bf31b0a84b6771591e27c832efc30fce5216be0",
+        "landing_production_model.joblib": "a55ae269cce752d29e6ab42fbc2da40cc8fe97d70dacf5db0843b54f551d6a57",
+        "landing_settings.csv": "f820c04bbab1206b019b2a16e5ed4e0451cddf44c88167e4b4f4511eee8adb2a",
+        "landing_shap_blocks.parquet": "f54ccbb77da19fbd32a979639d380233a9d3ec36e4e32aab24229e7ce8e1b5e7",
+        "landing_shap_summary.csv": "9b2bb12ddda45184509b299e689b24b56dac2e7a06b28f9c24e55b05154d5fec",
+        "landing_validation.csv": "58a1f363bf10c0e2b13694d20527cf5fc3104b3a7eac71e9a3b6899700235bfd",
+        "landing_zones_summary.csv": "0d15394cee066494d3b8456db18dfe7639b184d4342218be8695a63f7ffb1220"
+      },
+      "random_seed": 20261124,
+      "written_at": "2026-12-06T02:33:20"
+    },
+    "population_housing": {
+      "code_commit": "8a50a2f59835c1f9378bab9f18c2f558a4be3310",
+      "code_files_sha256": {
+        "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "acceptance.py": "5d8e37b6f71ba8d7ab19dcf7f0a0cded39544f30c6912d5362d995bd5ca423da",
+        "call_generator.py": "a1a94201362ac90673819a2381a03f1d095a9e97a77c8ed34635a621b9e9f4f2",
+        "call_rates.py": "02e7e18b6c4d18b23758d6fbeec69c1977f175ec30dbb1bd64aad5f3bafe30fd",
+        "fire_rates.py": "668a6e0b4448e1c867c5eff8df691c65d4bd1f573fddeb6c931ed3fab3f3919b",
+        "housing_stock.py": "7ebe71a2c7cb7aa8be2dadef295c90109f55e6cac62dbef720c09e046035e549",
+        "landing.py": "7e153f8ca2806155ffa00988e0a7d7f3e2f633e06d03dfa5f50647972cbefd9e",
+        "population_housing.py": "35d60683a3d37c8fb6697c8da9f9b88c6b97d25770028440526f79e05f59ea89",
+        "quick_fire_xgb.py": "5f956f36262301cdab1df32cb99110dccf71a6efd0ab03a246f68aaf6a6bae01",
+        "scenario_table.py": "73bd4336de973befb426ef64c27d96ecdd000fb2737234ec3d93c522a5f0a80b",
+        "validate_scenarios.py": "947b31e42e5a3f1018e952dc986e9f14de62a61a5605f7a14905e12c24c91939"
+      },
+      "code_uncommitted_changes": true,
+      "outputs": {
+        "population_housing_checks.csv": "7a370c8048aff4e5217a541be11a7acd6c456919f77ce18fd8586f6857df88ca",
+        "population_housing_summary.csv": "90f99969270cc19c6ef8eae96734cdf26fb9380ab054cf8291d71ceb1a50dbb3",
+        "urban_state.parquet": "11624df7ccb793720fab8db92a253c013d23b5681ff1f2c7727aa6356450e0dd"
+      },
+      "written_at": "2026-12-06T05:18:32"
+    },
+    "scenario_table": {
+      "code_commit": "8a50a2f59835c1f9378bab9f18c2f558a4be3310",
+      "code_files_sha256": {
+        "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "acceptance.py": "5d8e37b6f71ba8d7ab19dcf7f0a0cded39544f30c6912d5362d995bd5ca423da",
+        "call_generator.py": "a1a94201362ac90673819a2381a03f1d095a9e97a77c8ed34635a621b9e9f4f2",
+        "call_rates.py": "02e7e18b6c4d18b23758d6fbeec69c1977f175ec30dbb1bd64aad5f3bafe30fd",
+        "fire_rates.py": "668a6e0b4448e1c867c5eff8df691c65d4bd1f573fddeb6c931ed3fab3f3919b",
+        "housing_stock.py": "7ebe71a2c7cb7aa8be2dadef295c90109f55e6cac62dbef720c09e046035e549",
+        "landing.py": "7e153f8ca2806155ffa00988e0a7d7f3e2f633e06d03dfa5f50647972cbefd9e",
+        "population_housing.py": "35d60683a3d37c8fb6697c8da9f9b88c6b97d25770028440526f79e05f59ea89",
+        "quick_fire_xgb.py": "5f956f36262301cdab1df32cb99110dccf71a6efd0ab03a246f68aaf6a6bae01",
+        "scenario_table.py": "73bd4336de973befb426ef64c27d96ecdd000fb2737234ec3d93c522a5f0a80b",
+        "validate_scenarios.py": "947b31e42e5a3f1018e952dc986e9f14de62a61a5605f7a14905e12c24c91939"
+      },
+      "code_uncommitted_changes": true,
+      "output": {
+        "scenario_params.parquet": "e33e64c46b8d0c0e7d38d7e7ca6d14b9e588d2a73a2e029c09dca1a7c6e5b5a6"
+      },
+      "seeds": {
+        "row_seed_master": 2026120603,
+        "train_hypercube_seed": 2026120601,
+        "val_hypercube_seed": 2026120602
+      },
+      "written_at": "2026-12-06T05:16:42"
+    },
+    "validate_scenarios": {
+      "code_commit": "8a50a2f59835c1f9378bab9f18c2f558a4be3310",
+      "code_files_sha256": {
+        "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "acceptance.py": "5d8e37b6f71ba8d7ab19dcf7f0a0cded39544f30c6912d5362d995bd5ca423da",
+        "call_generator.py": "a1a94201362ac90673819a2381a03f1d095a9e97a77c8ed34635a621b9e9f4f2",
+        "call_rates.py": "02e7e18b6c4d18b23758d6fbeec69c1977f175ec30dbb1bd64aad5f3bafe30fd",
+        "fire_rates.py": "668a6e0b4448e1c867c5eff8df691c65d4bd1f573fddeb6c931ed3fab3f3919b",
+        "housing_stock.py": "7ebe71a2c7cb7aa8be2dadef295c90109f55e6cac62dbef720c09e046035e549",
+        "landing.py": "7e153f8ca2806155ffa00988e0a7d7f3e2f633e06d03dfa5f50647972cbefd9e",
+        "population_housing.py": "35d60683a3d37c8fb6697c8da9f9b88c6b97d25770028440526f79e05f59ea89",
+        "quick_fire_xgb.py": "5f956f36262301cdab1df32cb99110dccf71a6efd0ab03a246f68aaf6a6bae01",
+        "scenario_table.py": "73bd4336de973befb426ef64c27d96ecdd000fb2737234ec3d93c522a5f0a80b",
+        "validate_scenarios.py": "fabf7de8f702feb3b70d94b7d9f5d36bad4cdbf631442f114fe0cf178e3baa2c"
+      },
+      "code_uncommitted_changes": true,
+      "outputs": {
+        "v1_anchor.csv": "4c5da0528ac584bbf2fe212936a12f8fe18199a701159a70742438fafe1be743"
+      },
+      "written_at": "2026-12-06T05:26:56"
+    }
+  }
+}

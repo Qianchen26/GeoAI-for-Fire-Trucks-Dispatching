@@ -396,7 +396,7 @@ def v4_parsimony() -> pd.DataFrame:
                 rows.append({"factor": factor, "group": group, **effects,
                              "source": f"research_v3/data/scenarios/v6_screening.csv, rows of {factor} (largest |difference| over "
                                        f"levels: main time outcomes x 60 s, committed-share outcomes x 100 points)"})
-            else:
+            elif factor == "new_housing_call_rate_ratio":
                 calls, m_f = screening["calls"], screening["m_f"]
                 rows.append({"factor": factor, "group": group, "effect_seconds": screening["effect_seconds"],
                              "seconds_evidence": "one evaluation of the fast evaluator (deterministic)",
@@ -406,6 +406,8 @@ def v4_parsimony() -> pd.DataFrame:
                                        f"stations, {SCREENING_STATE[0]} {SCREENING_STATE[1]}, ratio {SCREENING_RATIOS[0]} -> "
                                        f"{SCREENING_RATIOS[1]}: county calls {calls[0]:,.0f} -> {calls[1]:,.0f}, M_F {m_f[0]:.3f} -> "
                                        f"{m_f[1]:.3f} min; points = largest busy probability"})
+            else:
+                raise ValueError(f"factor {factor} has neither a V6 screening nor a screening of its own")
     return pd.DataFrame(rows)
 
 

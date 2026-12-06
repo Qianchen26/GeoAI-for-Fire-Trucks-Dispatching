@@ -9,12 +9,15 @@ other_fire (first-due coverage) and ems_other (high-frequency load). For a scena
   structure_fire = stock_b + dwellings_new_b(t) x new_housing_fire_rate_ratio x r_dwelling
 base_b counts the FY2025 templates of the class located in the block; w_b(t) is the block's residents in existing
 housing over its 2025 residents (the county ratio below 30 residents); new_residents_b = dwellings_new_b / the row's
-dwellings per added resident; r_other and r_ems are FY2025 calls per county resident; stock_b is the building-fire
-intensity of the block's buildings (single stock rate per building group x tract factor, fire_rates) levelled so the
-county's 2025 total is the 385 FY2025 structure fires; r_dwelling is that intensity per existing dwelling. The 27
-templates outside every county block form the tract "outside_county_blocks" (2025 count x the county ratio x gamma).
-Expected on-scene unit-hours are expected calls x the class's mean on-scene unit-hours per FY2025 template
-(template_onscene.parquet, exported once from the dispatch simulator).
+dwellings per added resident; r_other and r_ems are FY2025 calls per county resident; stock_b, the 2025 stock's fire
+intensity, counts the FY2025 structure-fire templates in the block (385 in all; buildings do not leave with residents,
+so it does not follow w_b); r_dwelling is the stock fire rate per existing dwelling: the single stock rate per building
+group x tract factor (fire_rates) over the existing buildings, levelled to the 385 and divided by the dwellings. The
+27 templates outside every county block form the tract "outside_county_blocks" (2025 count x the county ratio x gamma).
+Expected on-scene unit-hours follow the sampler: a re-drawn FY2025 template brings its own on-scene unit-hours
+(template_onscene.parquet, exported once from the dispatch simulator), a call of new residents or new dwellings the mean
+of the templates it is drawn from (the class's templates of the block's side), an outside call the mean of the outside
+templates of its side.
 Outputs in research_v3/data/scenarios_v4: demand_rates.parquet (scenario x stage year x tract x side x class),
 diurnal_profiles.parquet (class x hour), block_demand_weights.parquet (block x class, the 2025 weights), and one year of
 sampled calls for ref_med_trend 2025 and ref_high_west 2045. sample_calls(scenario_id, stage_year, n_days, seed) draws calls
@@ -47,8 +50,6 @@ V4_DIR = landing.V4_DIR                                               # [DESIGN]
                                                                       # reworked layers and every output
 UNITS_CSV = DATA_DIR / "units.csv"                                    # [SOURCE] W1 unit table: category of every unit
 BLOCKS_2020_GPKG = landing.BLOCKS_2020_GPKG                           # [SOURCE] 2020 blocks
-ADDRESS_POINTS_CSV = PROJECT_ROOT / "data" / "raw" / "alachua_parcels" / "address_points.csv"  # [SOURCE] county E911 address points
-ADDRESS_POINT_COLUMNS = ["PARCEL", "Xlongitude", "Ylatitude"]   # [DESIGN] coordinates and parcel only; no address text is read
 FIRE_RATES_CSV = V4_DIR / "fire_rates.csv"                            # [SOURCE] fire_rates.py: rate per group and class
 FIRE_TRACT_FACTORS_CSV = V4_DIR / "fire_tract_factors.csv"            # [SOURCE] fire_rates.py: factor per tract
 URBAN_STATE_PARQUET = V4_DIR / "urban_state.parquet"                  # [SOURCE] population_housing.py
@@ -186,37 +187,6 @@ def read_buildings() -> pd.DataFrame:
     return buildings[["parcel_id", "longitude", "latitude", "census_block", "census_tract", "rate_group",
                       "known_year_built", "units"]].reset_index(drop=True)
 
-def read_address_points(buildings: pd.DataFrame, blocks: gpd.GeoDataFrame) -> dict:
-    """The county address points of every building parcel that lie in the building's block, as index ranges into
-    coordinate arrays.
-
-    Parcel ids are matched as in build_building_fires.py and the housing stock (text, stripped). Only PARCEL and the two
-    coordinates are read. A point outside the building's block (a parcel that straddles blocks) is dropped, so a fire
-    placed at a point keeps the block, tract and side of its building; a building without a point keeps its centroid,
-    which lies in its block.
-    Used by load_generator_inputs; calls_of_day places a call drawn on a parcel at one of its points.
-    Input: ADDRESS_POINTS_CSV (153,636 active points), buildings (read_buildings), blocks (read_blocks).
-    Output: dict address_start, address_count (int arrays aligned with buildings; count 0 = no point, the call keeps the
-            centroid), address_lon, address_lat (float arrays of the points, grouped by building).
-    """
-    points = pd.read_csv(ADDRESS_POINTS_CSV, usecols=ADDRESS_POINT_COLUMNS, dtype={"PARCEL": str})
-    show("read address points (parcel and coordinates only)", points)
-    points["parcel_id"] = points["PARCEL"].fillna("").astype(str).str.strip()
-    points = points[points["parcel_id"] != ""]
-    position = pd.Series(np.arange(len(buildings)), index=buildings["parcel_id"].to_numpy())
-    points = points[points["parcel_id"].isin(position.index)].assign(building=lambda frame: position.reindex(frame["parcel_id"]).to_numpy())
-    located = locate_in_blocks(points["Xlongitude"], points["Ylatitude"], blocks).astype(object).fillna("").to_numpy()
-    in_block = located == buildings["census_block"].to_numpy()[points["building"].to_numpy()]
-    print(f"  address points outside their building's block (dropped): {int((~in_block).sum())} of {len(points)}")
-    points = points[in_block]
-    points = points.sort_values(["building", "Xlongitude", "Ylatitude"], kind="stable")
-    count = np.bincount(points["building"].to_numpy(), minlength=len(buildings))
-    start = np.concatenate([[0], np.cumsum(count)[:-1]])
-    print(f"  building parcels with at least one address point: {int((count > 0).sum())} of {len(buildings)} "
-          f"({(count > 0).mean():.1%}); points on building parcels: {len(points)}")
-    return {"address_start": start, "address_count": count, "address_lon": points["Xlongitude"].to_numpy(),
-            "address_lat": points["Ylatitude"].to_numpy()}
-
 def hour_weights(template_hour_counts: np.ndarray, template_hours: np.ndarray, peak_to_trough_ratio: float,
                  reference_ratio: float = TEMPLATE_PEAK_TO_TROUGH_RATIO) -> tuple[np.ndarray, float]:
     """Hour weight of each template: the templates' own hourly profile raised to a power, averaging 1 over the templates.
@@ -281,30 +251,30 @@ def read_blocks(side_2025: pd.Series) -> gpd.GeoDataFrame:
     return blocks
 
 
-def stock_fire_intensity(buildings: pd.DataFrame, verbose: bool = VERBOSE) -> tuple[np.ndarray, float]:
-    """Yearly structure fires of every existing building at the 2025 level, and the level per existing dwelling.
+def stock_rate_per_dwelling(buildings: pd.DataFrame, verbose: bool = VERBOSE) -> float:
+    """The stock fire rate per existing dwelling at the 2025 level (r_dwelling of the new-dwelling increment).
 
     intensity = units x single stock rate of the building's group x its tract's factor, scaled so the county total is
     STRUCTURE_FIRES_2025; r_dwelling = the scaled intensity of the dwelling groups over their dwelling units.
     Input:  buildings (read_buildings).
-    Output: (intensity per building, n floats summing to 385), r_dwelling (fires per dwelling and year, e.g. 0.002461).
+    Output: r_dwelling (structure fires per dwelling and year, e.g. 0.002461).
     """
     rates = pd.read_csv(FIRE_RATES_CSV)
     single = rates[(rates["reading"] == fr.SINGLE_STOCK_READING) & (rates["outcome_definition"] == FIRE_OUTCOME)]
     rate = buildings["rate_group"].map(single.set_index("rate_group")["rate_per_1000"] / fr.RATE_PER_EXPOSURE)
     factors = pd.read_csv(FIRE_TRACT_FACTORS_CSV, dtype={"census_tract": str})
     factors = factors[(factors["reading"] == fr.SINGLE_STOCK_READING) & (factors["outcome_definition"] == FIRE_OUTCOME)]
-    factor = buildings["census_tract"].map(factors.set_index("census_tract")["factor"]).fillna(1.0)
-    if rate.isna().any():
-        raise ValueError(f"building groups without a single stock rate: {sorted(buildings.loc[rate.isna(), 'rate_group'].unique())}")
+    factor = buildings["census_tract"].map(factors.set_index("census_tract")["factor"])
+    if rate.isna().any() or factor.isna().any():
+        raise ValueError("buildings without a single stock rate or a tract factor")
     raw = buildings["units"].to_numpy() * rate.to_numpy() * factor.to_numpy()
     intensity = raw * STRUCTURE_FIRES_2025 / raw.sum()
     dwelling = (buildings["rate_group"] != fr.NON_RESIDENTIAL_GROUP).to_numpy()
     r_dwelling = float(intensity[dwelling].sum() / buildings.loc[dwelling, "units"].sum())
     if verbose:
-        print(f"  structure fires: stock level {STRUCTURE_FIRES_2025} a year over {len(buildings):,} buildings; "
-              f"per existing dwelling {r_dwelling:.6f} a year; tract factors set to 1: {int(factor.isna().sum())}")
-    return intensity, r_dwelling
+        print(f"  structure fires: stock rate per existing dwelling {r_dwelling:.6f} a year ({len(buildings):,} buildings, "
+              f"levelled to {STRUCTURE_FIRES_2025})")
+    return r_dwelling
 
 
 @functools.lru_cache(maxsize=1)
@@ -314,8 +284,8 @@ def load_demand_inputs() -> dict:
     Input:  none (reads the record, the blocks, the housing stock, the fire tables, the static template tables and the
             2025 rows of urban_state for side_2025).
     Output: dict with blocks, templates (with call_class, block position, unit-hours, requirement and on-scene JSON),
-            buildings (with stock intensity), address points, r_dwelling, base counts per block x class, outside counts,
-            per-resident rates, class unit-hours, hour shares per class.
+            r_dwelling, base counts per block x class (structure_fire's is the stock), outside counts, per-resident
+            rates, class unit-hours, hour shares per class.
     """
     first = pd.read_parquet(URBAN_STATE_PARQUET, columns=["scenario_id", "census_block", "side_2025", "residents"],
                             filters=[("stage_year", "=", BASE_YEAR)])
@@ -339,26 +309,29 @@ def load_demand_inputs() -> dict:
             lambda pools: json.dumps(list(pools)))).fillna("[]")
     templates["onscene_times_json"] = templates["template_incident_id"].map(
         onscene.groupby("template_incident_id")["on_scene_seconds"].agg(lambda seconds: json.dumps([round(v, 1) for v in seconds]))).fillna("[]")
-    buildings = read_buildings()
-    buildings["block_position"] = pd.Index(blocks.index).get_indexer(buildings["census_block"])
-    intensity, r_dwelling = stock_fire_intensity(buildings)
-    buildings["stock_intensity"] = intensity
+    r_dwelling = stock_rate_per_dwelling(read_buildings())
     inside = templates["block_position"] >= 0
     base = {call_class: np.bincount(templates.loc[inside & (templates["call_class"] == call_class), "block_position"],
-                                    minlength=len(blocks)).astype(float) for call_class in [OTHER_FIRE, EMS_OTHER]}
-    stock = np.bincount(buildings["block_position"], weights=intensity, minlength=len(blocks))
+                                    minlength=len(blocks)).astype(float) for call_class in CALL_CLASSES}
+    if base[STRUCTURE_FIRE].sum() != STRUCTURE_FIRES_2025:
+        raise ValueError(f"structure-fire templates in blocks: {base[STRUCTURE_FIRE].sum():.0f}, not {STRUCTURE_FIRES_2025}")
     outside = templates[~inside & (templates["call_class"] != STRUCTURE_FIRE)].groupby(["call_class", "side"]).size()
     per_resident = {call_class: float((templates["call_class"] == call_class).sum()) / COUNTY_RESIDENTS_2025
                     for call_class in [OTHER_FIRE, EMS_OTHER]}
     unit_hours = templates.groupby("call_class")["onscene_unit_hours"].mean().to_dict()
+    base_hours = {call_class: np.bincount(templates.loc[inside & (templates["call_class"] == call_class), "block_position"],
+                                          weights=templates.loc[inside & (templates["call_class"] == call_class), "onscene_unit_hours"],
+                                          minlength=len(blocks)) for call_class in CALL_CLASSES}
+    side_hours = templates.groupby(["call_class", "side"])["onscene_unit_hours"].mean()
+    outside_hours = templates[~inside].groupby(["call_class", "side"])["onscene_unit_hours"].mean()
     hours = {call_class: np.bincount(templates.loc[templates["call_class"] == call_class, "hour"], minlength=HOURS_PER_DAY)
              for call_class in CALL_CLASSES}
     residents_2025 = first.set_index("census_block")["residents"].reindex(blocks.index).to_numpy(dtype=float)
-    inputs = {"blocks": blocks, "templates": templates, "buildings": buildings, "r_dwelling": r_dwelling,
-              "base": base, "stock": stock, "outside": outside, "per_resident": per_resident, "unit_hours": unit_hours,
-              "hour_counts": hours, "residents_2025": residents_2025,
-              "geometries": blocks.geometry.to_numpy(), "bounds": shapely.bounds(blocks.geometry.to_numpy()),
-              **read_address_points(buildings, blocks)}
+    inputs = {"blocks": blocks, "templates": templates, "r_dwelling": r_dwelling, "base": base, "stock": base[STRUCTURE_FIRE],
+              "base_hours": base_hours, "side_hours": side_hours, "outside_hours": outside_hours,
+              "outside": outside, "per_resident": per_resident, "unit_hours": unit_hours, "hour_counts": hours,
+              "residents_2025": residents_2025, "geometries": blocks.geometry.to_numpy(),
+              "bounds": shapely.bounds(blocks.geometry.to_numpy())}
     print(f"  templates by class: {templates['call_class'].value_counts().to_dict()}; outside every block "
           f"{int((~inside).sum())}; per-resident rates {({k: round(v, 5) for k, v in per_resident.items()})}; mean on-scene "
           f"unit-hours {({k: round(v, 3) for k, v in unit_hours.items()})}")
@@ -382,7 +355,10 @@ def block_rates(row: pd.Series, state: pd.DataFrame, inputs: dict) -> dict:
     Input:  row (one scenario of scenario_params.parquet), state (urban_state rows of that scenario and one stage year,
             every 2020 block), inputs (load_demand_inputs).
     Output: dict with "blocks" (DataFrame indexed like inputs["blocks"], one column per class: expected calls a year,
-            plus new_residents) and "outside" (Series (call_class, side) -> expected calls a year).
+            plus new_residents), "existing" and "increment" (the same frame split into the part of the FY2025 templates
+            of the block and the part of new residents or new dwellings), "hours" (expected on-scene unit-hours a year,
+            per block and class, as the sampler draws them), "outside" and "outside_hours" (Series (call_class, side) ->
+            expected calls and unit-hours a year).
 
     Example:
         >>> block_rates(params.iloc[0], state_2045, inputs)["blocks"].sum()
@@ -397,16 +373,25 @@ def block_rates(row: pd.Series, state: pd.DataFrame, inputs: dict) -> dict:
     county_ratio = float(existing.sum() / residents_2025.sum())
     ratio = np.where(residents_2025 >= MIN_BLOCK_RESIDENTS, existing / np.where(residents_2025 > 0, residents_2025, 1), county_ratio)
     gamma = medical_trend(float(row["medical_rate_factor"]), stage_year)
-    rates = pd.DataFrame(index=inputs["blocks"].index)
-    rates[OTHER_FIRE] = inputs["base"][OTHER_FIRE] * ratio + new_residents * inputs["per_resident"][OTHER_FIRE]
-    rates[EMS_OTHER] = (inputs["base"][EMS_OTHER] * ratio + new_residents * inputs["per_resident"][EMS_OTHER]
-                        * float(row["new_housing_call_rate_ratio"])) * gamma
-    rates[STRUCTURE_FIRE] = inputs["stock"] + aligned["dwellings_new"].to_numpy() * float(row["new_housing_fire_rate_ratio"]) \
-        * inputs["r_dwelling"]
+    index = inputs["blocks"].index
+    existing_part = pd.DataFrame({OTHER_FIRE: inputs["base"][OTHER_FIRE] * ratio, EMS_OTHER: inputs["base"][EMS_OTHER] * ratio * gamma,
+                                  STRUCTURE_FIRE: inputs["stock"]}, index=index)
+    increment = pd.DataFrame({OTHER_FIRE: new_residents * inputs["per_resident"][OTHER_FIRE],
+                              EMS_OTHER: new_residents * inputs["per_resident"][EMS_OTHER] * float(row["new_housing_call_rate_ratio"]) * gamma,
+                              STRUCTURE_FIRE: aligned["dwellings_new"].to_numpy() * float(row["new_housing_fire_rate_ratio"])
+                              * inputs["r_dwelling"]}, index=index)
+    rates = existing_part + increment
     rates["new_residents"] = new_residents
+    sides = inputs["blocks"]["side"]
+    hours = pd.DataFrame({call_class: np.divide(existing_part[call_class].to_numpy() * inputs["base_hours"][call_class],
+                                                inputs["base"][call_class], out=np.zeros(len(index)), where=inputs["base"][call_class] > 0)
+                          + increment[call_class].to_numpy() * sides.map(inputs["side_hours"].xs(call_class)).to_numpy()
+                          for call_class in CALL_CLASSES}, index=index)
     outside = inputs["outside"].astype(float) * county_ratio
     outside.loc[outside.index.get_level_values("call_class") == EMS_OTHER] *= gamma
-    return {"blocks": rates, "outside": outside, "county_ratio": county_ratio, "gamma": gamma}
+    outside_hours = outside * inputs["outside_hours"].reindex(outside.index)
+    return {"blocks": rates, "existing": existing_part, "increment": increment, "hours": hours, "outside": outside,
+            "outside_hours": outside_hours, "county_ratio": county_ratio, "gamma": gamma}
 
 
 def demand_rows(row: pd.Series, state: pd.DataFrame, inputs: dict) -> pd.DataFrame:
@@ -420,13 +405,16 @@ def demand_rows(row: pd.Series, state: pd.DataFrame, inputs: dict) -> pd.DataFra
     stage_year = int(state["stage_year"].iloc[0])
     result = block_rates(row, state, inputs)
     blocks = inputs["blocks"]
-    long = result["blocks"][CALL_CLASSES].assign(census_tract=blocks["census_tract"], side_2025=blocks["side"]).melt(
-        id_vars=["census_tract", "side_2025"], var_name="call_class", value_name="expected_annual_calls")
-    tracts = long.groupby(["census_tract", "side_2025", "call_class"], as_index=False)["expected_annual_calls"].sum()
-    outside = result["outside"].rename("expected_annual_calls").reset_index().rename(columns={"side": "side_2025"})
+    keys = {"census_tract": blocks["census_tract"], "side_2025": blocks["side"]}
+    calls = result["blocks"][CALL_CLASSES].assign(**keys).melt(id_vars=list(keys), var_name="call_class", value_name="expected_annual_calls")
+    hours = result["hours"].assign(**keys).melt(id_vars=list(keys), var_name="call_class", value_name="expected_onscene_unit_hours")
+    long = calls.assign(expected_onscene_unit_hours=hours["expected_onscene_unit_hours"].to_numpy())
+    tracts = long.groupby(["census_tract", "side_2025", "call_class"], as_index=False)[
+        ["expected_annual_calls", "expected_onscene_unit_hours"]].sum()
+    outside = pd.DataFrame({"expected_annual_calls": result["outside"], "expected_onscene_unit_hours": result["outside_hours"]}
+                           ).reset_index().rename(columns={"side": "side_2025"})
     outside["census_tract"] = OUTSIDE_TRACT
     table = pd.concat([tracts, outside[tracts.columns]], ignore_index=True)
-    table["expected_onscene_unit_hours"] = table["expected_annual_calls"] * table["call_class"].map(inputs["unit_hours"])
     table.insert(0, "stage_year", np.int16(stage_year))
     table.insert(0, "scenario_id", row["scenario_id"])
     return table
@@ -493,9 +481,9 @@ def sample_calls(scenario_id: str, stage_year: int, n_days: int, seed: int) -> p
     follow the class's profile (class_hours). Places: other_fire and ems_other calls of existing areas re-draw a FY2025 template of the
     class in the block (weight = the block's existing-housing ratio, x gamma for ems_other) at its recorded place; calls
     of new residents sit at a random point of their block with a template of the class drawn from the block's side;
-    outside-county calls re-draw an outside template; structure fires burn a building (weight = stock intensity) at one
-    of its address points, or a new dwelling at a random point of its block; their template is a structure fire of the
-    block's side. The template gives protocol, required units and on-scene times.
+    outside-county calls re-draw an outside template; structure fires of the stock re-draw a FY2025 structure-fire
+    template (weight 1 each) at its recorded place, those of new dwellings sit at a random point of their block with a
+    structure-fire template of the block's side. The template gives protocol, required units and on-scene times.
     Input:  scenario_id (e.g. "ref_high_west"), stage_year (2025-2045), n_days (int >= 1), seed (non-negative int).
     Output: DataFrame, one row per call sorted by call_time: call_id, call_time, lon, lat, census_block, census_tract,
             side_2025, call_class, protocol, required_units_json, onscene_times_json, template_incident_id.
@@ -509,31 +497,22 @@ def sample_calls(scenario_id: str, stage_year: int, n_days: int, seed: int) -> p
     state = pd.read_parquet(URBAN_STATE_PARQUET, filters=[("scenario_id", "=", scenario_id), ("stage_year", "=", stage_year)])
     result = block_rates(row, state, inputs)
     rng = scenario_stream(scenario_id, stage_year, seed)
-    templates, blocks, buildings = inputs["templates"], inputs["blocks"], inputs["buildings"]
-    rates = result["blocks"]
+    templates, blocks = inputs["templates"], inputs["blocks"]
     pieces = []
     for call_class in CALL_CLASSES:
         sources, weights = [], []
         pool = templates[templates["call_class"] == call_class]
-        if call_class == STRUCTURE_FIRE:
-            sources += [("building", position) for position in range(len(buildings))]
-            weights += list(buildings["stock_intensity"].to_numpy())
-            new = rates[STRUCTURE_FIRE].to_numpy() - inputs["stock"]
-            positions = np.flatnonzero(new > 0)
-            sources += [("new_dwelling", position) for position in positions]
-            weights += list(new[positions])
-        else:
-            inside = pool[pool["block_position"] >= 0]
-            ratio = rates[call_class].to_numpy() - rates["new_residents"].to_numpy() * inputs["per_resident"][call_class] * (
-                float(row["new_housing_call_rate_ratio"]) if call_class == EMS_OTHER else 1.0) * (result["gamma"] if call_class == EMS_OTHER else 1.0)
-            base = inputs["base"][call_class]
-            per_template = np.divide(ratio, base, out=np.zeros_like(ratio), where=base > 0)
-            sources += [("template", position) for position in inside.index]
-            weights += list(per_template[inside["block_position"].to_numpy()])
-            increment = rates[call_class].to_numpy() - ratio
-            positions = np.flatnonzero(increment > 0)
-            sources += [("new_residents", position) for position in positions]
-            weights += list(increment[positions])
+        inside = pool[pool["block_position"] >= 0]
+        existing = result["existing"][call_class].to_numpy()
+        base = inputs["base"][call_class]
+        per_template = np.divide(existing, base, out=np.zeros_like(existing), where=base > 0)
+        sources += [("template", position) for position in inside.index]
+        weights += list(per_template[inside["block_position"].to_numpy()])
+        increment = result["increment"][call_class].to_numpy()
+        positions = np.flatnonzero(increment > 0)
+        sources += [("new", position) for position in positions]
+        weights += list(increment[positions])
+        if call_class != STRUCTURE_FIRE:
             outside_pool = pool[pool["block_position"] < 0]
             for (outside_class, side), expected in result["outside"].items():
                 if outside_class != call_class:
@@ -565,14 +544,7 @@ def sample_calls(scenario_id: str, stage_year: int, n_days: int, seed: int) -> p
         lon[is_template] = templates.loc[where[is_template], "longitude"].to_numpy()
         lat[is_template] = templates.loc[where[is_template], "latitude"].to_numpy()
         block_position[is_template] = templates.loc[where[is_template], "block_position"].to_numpy()
-        is_building = kinds == "building"
-        if is_building.any():
-            chosen = where[is_building]
-            plan = {**{key: inputs[key] for key in ["address_start", "address_count", "address_lon", "address_lat"]},
-                    "building_lon": buildings["longitude"].to_numpy(), "building_lat": buildings["latitude"].to_numpy()}
-            lon[is_building], lat[is_building] = place_on_parcels(plan, chosen, rng)
-            block_position[is_building] = buildings["block_position"].to_numpy()[chosen]
-        in_block = (kinds == "new_dwelling") | (kinds == "new_residents")
+        in_block = kinds == "new"
         if in_block.any():
             block_position[in_block] = where[in_block]
             lon[in_block], lat[in_block] = random_points_in_blocks(where[in_block], inputs["geometries"], inputs["bounds"], rng)
@@ -597,23 +569,6 @@ def sample_calls(scenario_id: str, stage_year: int, n_days: int, seed: int) -> p
     calls = calls.reset_index(drop=True)
     calls.insert(0, "call_id", [f"{scenario_id}-{stage_year}-{seed}-{number:06d}" for number in range(1, len(calls) + 1)])
     return calls
-
-
-def place_on_parcels(plan: dict, building: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-    """Location of fires drawn on building parcels: a uniformly chosen address point of the parcel, else its centroid.
-
-    One uniform number is drawn per fire whatever the parcel's number of points, so the rest of the stream does not
-    depend on the address points.
-    Input: plan (address_start, address_count, address_lon, address_lat, building_lon, building_lat arrays), building
-           (n building positions), rng. Output: (longitude, latitude), two arrays of n degrees.
-    """
-    uniform = rng.random(len(building))
-    count = plan["address_count"][building]
-    longitude, latitude = plan["building_lon"][building].copy(), plan["building_lat"][building].copy()
-    has_point = count > 0
-    point = plan["address_start"][building[has_point]] + np.floor(uniform[has_point] * count[has_point]).astype(int)
-    longitude[has_point], latitude[has_point] = plan["address_lon"][point], plan["address_lat"][point]
-    return longitude, latitude
 
 
 # =============================================================================================

@@ -58,8 +58,9 @@ RANGES = {"growth_20yr": GROWTH_RANGE, "growth_first_decade_share": FIRST_DECADE
 DWELLINGS_PER_ADDED_RESIDENT = 0.4797       # [SOURCE] dwellings built 2010-2025 / residents added 2010-2025 = 24,534 /
                                              # 51,149 = 0.47966, fixed at the work plan's four-decimal value
 PEAK_TO_TROUGH_RATIO = 3.1126                # [SOURCE] busiest over quietest hour of the FY2025 templates
-NEW_HOUSING_FIRE_RATE_RATIO = 0.44811356064098473   # [SOURCE] fire rate of dwellings up to 9 years old over all
-                                             # dwellings, building fires 2012-2025 (62 of 1,104 fires; interval 0.346-0.570)
+NEW_HOUSING_FIRE_RATE_RATIO = 0.448           # [SOURCE] work plan D13: the frozen ratio at the plan's three-decimal value
+                                             # (measured 0.44811: fire rate of dwellings up to 9 years old over all
+                                             # dwellings, building fires 2012-2025, 62 of 1,104 fires; interval 0.346-0.570)
 FROZEN = {"dwellings_per_added_resident": DWELLINGS_PER_ADDED_RESIDENT, "peak_to_trough_ratio": PEAK_TO_TROUGH_RATIO,
           "new_housing_fire_rate_ratio": NEW_HOUSING_FIRE_RATE_RATIO}   # [DESIGN]
 

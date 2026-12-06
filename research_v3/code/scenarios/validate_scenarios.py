@@ -39,7 +39,7 @@ VERBOSE = True                                 # [DESIGN] print inputs and outpu
 # --- V1 -----------------------------------------------------------------------------------------
 BASELINE_STATE = ("ref_med_trend", 2025)       # [SOURCE] work plan V1 / D2: the 2025 baseline (every scenario shares it)
 V1_SEEDS = range(1, 21)                        # [SOURCE] work plan V1: 20 sampled years
-PERMUTATIONS = 10_000                          # [DESIGN] permutations of the structure-fire tract test
+PERMUTATIONS = 10_000                          # [DESIGN] simulated samples of the structure-fire tract test
 PERMUTATION_SEED = 2026120604                  # [DESIGN]
 
 # --- V2 -----------------------------------------------------------------------------------------
@@ -117,7 +117,10 @@ def tvd(a: np.ndarray, b: np.ndarray) -> float:
 def v1_anchor() -> pd.DataFrame:
     """20 sampled years of the 2025 baseline against the 42,856 FY2025 templates: (1) each class total against the
     sampled 95% interval; (2) the 58-tract shares of ems_other and other_fire (Pearson r, TVD); (3) the 24-hour profile
-    of all calls (TVD); (4) a permutation test of the structure-fire tract distribution (TVD statistic).
+    of all calls (TVD); (4) the structure-fire tract test: the TVD between the recorded fires' tract shares and the
+    sampled ones (the 20 years pooled), against the TVDs of 10,000 samples of the same size drawn from the recorded
+    shares (a Monte Carlo version of the plan's permutation test: the sampled fires re-draw the recorded ones, so
+    pooled labels are not exchangeable and a plain permutation of them would overstate p).
 
     Input:  none (sample_calls, the generator's templates).
     Output: DataFrame, columns part, metric, call_class, value, low, high, note.
@@ -150,19 +153,16 @@ def v1_anchor() -> pd.DataFrame:
     fires_observed = record.loc[(record["call_class"] == "structure_fire") & record["census_tract"].isin(tracts), "census_tract"]
     fires_drawn = sampled.loc[(sampled["call_class"] == "structure_fire") & sampled["census_tract"].isin(tracts), "census_tract"]
     codes = pd.Index(tracts)
-    labels = np.concatenate([codes.get_indexer(fires_observed), codes.get_indexer(fires_drawn)])
-    n_observed = len(fires_observed)
-    statistic = tvd(np.bincount(labels[:n_observed], minlength=len(codes)) + 0.0,
-                    np.bincount(labels[n_observed:], minlength=len(codes)) + 0.0)
+    recorded = np.bincount(codes.get_indexer(fires_observed), minlength=len(codes)) + 0.0
+    generator = np.bincount(codes.get_indexer(fires_drawn), minlength=len(codes)) + 0.0
+    statistic = tvd(recorded, generator)
     rng = np.random.default_rng(PERMUTATION_SEED)
-    exceed = 0
-    for _ in range(PERMUTATIONS):
-        shuffled = rng.permutation(labels)
-        exceed += tvd(np.bincount(shuffled[:n_observed], minlength=len(codes)) + 0.0,
-                      np.bincount(shuffled[n_observed:], minlength=len(codes)) + 0.0) >= statistic
+    simulated = rng.multinomial(len(fires_drawn), recorded / recorded.sum(), size=PERMUTATIONS)
+    exceed = sum(tvd(sample + 0.0, recorded) >= statistic for sample in simulated)
     rows.append({"part": 4, "metric": "structure-fire tract permutation p", "call_class": "structure_fire",
                  "value": (1 + exceed) / (1 + PERMUTATIONS), "low": np.nan, "high": np.nan,
-                 "note": f"TVD {statistic:.4f}; {n_observed} recorded vs {len(fires_drawn)} sampled fires; {PERMUTATIONS} permutations"})
+                 "note": f"TVD {statistic:.4f}; {len(fires_observed)} recorded vs {len(fires_drawn)} sampled fires; "
+                         f"{PERMUTATIONS} samples of {len(fires_drawn)} drawn from the recorded shares"})
     return pd.DataFrame(rows)
 
 

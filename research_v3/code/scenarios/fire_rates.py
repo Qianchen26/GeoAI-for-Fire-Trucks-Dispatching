@@ -36,7 +36,7 @@ NFIRS_RAW_DIR = PROJECT_ROOT / "data" / "raw" / "nfirs_alachua"        # [SOURCE
 CENSUS_BLOCKS_GPKG = PROJECT_ROOT / "data" / "raw" / "gnv_alachua" / "census2020_blocks_alachua.gpkg"  # [SOURCE] 2020 blocks
 ASSEMBLY_PER_FIRE_CSV = DATA_DIR / "calibration" / "assembly_per_fire.csv"  # [SOURCE] FY2025 structure-fire calls with line 1/2
 UNIT_RESPONSES_PARQUET = DATA_DIR / "unit_responses.parquet"           # [SOURCE] FY2025 unit responses with incident coordinates
-OUTPUT_DIR = DATA_DIR / "scenarios"                                    # [DESIGN]
+OUTPUT_DIR = DATA_DIR / "scenarios_v4"                                 # [DESIGN] outputs of the reworked generator
 OUTPUT_FILES = {                   # [DESIGN] output name -> (file, what one row is)
     "rates": ("fire_rates.csv", "reading x outcome definition x rate group x class, fitted on 2012-2025"),
     "new_housing": ("fire_new_housing_ratio.csv", "outcome definition x dwelling subset: rate of age 0-9 over all classes"),
@@ -77,6 +77,9 @@ ERA_CLASSES = [(2006, 10_000, "built 2006+"), (1986, 2005, "built 1986-2005"), (
                (0, 1965, "built 1965 or earlier")]  # [DESIGN] the buildings the age classes hold in 2015
 UNKNOWN_CLASS = "unknown"          # [DESIGN] year built missing or placeholder, or the building stands on the parcel since after the fire
 CLASS_COLUMN = {"ageing": "age_class", "construction era": "era_class"}  # [DESIGN] reading -> class column
+SINGLE_STOCK_READING = "single stock rate"   # [DESIGN] the generator's reading: one pooled rate per rate group, no age
+                                             # or era classes (unknown-age buildings take their group's rate)
+GENERATOR_READINGS = {**CLASS_COLUMN, SINGLE_STOCK_READING: None}   # [DESIGN] readings written to the rate tables
 NEW_HOUSING_CLASS = "0-9"          # [DESIGN] the newest dwellings
 
 # --- Tract factor and scores ------------------------------------------------------------------------------
@@ -848,8 +851,20 @@ def noise_floor(predictions: pd.DataFrame, rng: np.random.Generator, method: str
 # =============================================================================================
 # C. Tables for the generator
 # =============================================================================================
+def standing_stock_fires(fires: pd.DataFrame) -> pd.DataFrame:
+    """The fires of the generator's tables (rates and tract factors of the 2025 stock on all of 2012-2025): fires on a
+    parcel whose building was built after the fire (a rebuilt parcel: the building that burned is gone) are left out;
+    the standing building did not burn, and counting them in the unknown class inflated it. The backtests keep them:
+    whether a parcel is rebuilt later is not known at their forecast origin.
+
+    Input: fires (of one outcome definition, with built_after_fire). Output: the kept rows (DataFrame).
+    """
+    return fires[~fires["built_after_fire"]]
+
+
 def rates_table(building_years: pd.DataFrame, fires: pd.DataFrame, verbose: bool = VERBOSE) -> pd.DataFrame:
-    """Rates on all of 2012-2025 by reading, outcome definition, rate group and class, with exact Poisson intervals.
+    """Rates on all of 2012-2025 by reading, outcome definition, rate group and class, with exact Poisson intervals; the
+    single-stock-rate reading (class "all") is the one the generator uses.
 
     Input:  building_years (with coverage), fires (both outcome definitions).
     Output: DataFrame, columns reading, outcome_definition, rate_group, class, fires, exposure (coverage-weighted
@@ -860,10 +875,12 @@ def rates_table(building_years: pd.DataFrame, fires: pd.DataFrame, verbose: bool
     """
     rows = []
     for outcome in OUTCOMES:
-        chosen = outcome_fires(fires, outcome)
+        chosen = standing_stock_fires(outcome_fires(fires, outcome))
         merges = group_merges(chosen, ALL_YEARS, verbose=False)
-        for reading, class_column in CLASS_COLUMN.items():
+        for reading, class_column in GENERATOR_READINGS.items():
             rates = fit_rates(building_years, chosen, ALL_YEARS, class_column, merges)
+            if class_column is None:
+                rates["class"] = "all"
             low, high = poisson_interval(rates["fires"].to_numpy())
             exposure = rates["exposure"].where(rates["exposure"] > 0)
             rows.append(pd.DataFrame({"reading": reading, "outcome_definition": outcome, "rate_group": rates["model_group"],
@@ -919,9 +936,9 @@ def tract_factor_table(building_years: pd.DataFrame, fires: pd.DataFrame, neighb
     """
     rows = []
     for outcome in OUTCOMES:
-        chosen = outcome_fires(fires, outcome)
+        chosen = standing_stock_fires(outcome_fires(fires, outcome))
         merges = group_merges(chosen, ALL_YEARS, verbose=False)
-        for reading, class_column in CLASS_COLUMN.items():
+        for reading, class_column in GENERATOR_READINGS.items():
             k, _ = choose_prior_strength(building_years, chosen, ALL_YEARS, class_column, merges, neighbours, tracts, verbose)
             rates = fit_rates(building_years, chosen, ALL_YEARS, class_column, merges)
             factors = tract_factors(observed_by_tract(chosen, ALL_YEARS, tracts, EXPOSURE_GROUPS),

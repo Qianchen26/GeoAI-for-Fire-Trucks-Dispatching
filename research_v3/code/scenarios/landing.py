@@ -1,52 +1,64 @@
-"""Where growth lands: hindcast of the housing-landing part of the scenario generator (validation test V1).
+"""Where growth lands: the two landing models of the scenario generator, a hindcast model and a production model.
 
-A self-contained script. It learns from the dwellings built in 2011-2018 where dwellings get built, predicts where the
-dwellings of 2019-2025 landed (the amount is given, only "where" is scored), and compares five methods at 2020 census
-block, block group and tract level:
-    naive A  block persistence        share = block's new dwellings in the 8 years before
-    naive B  block-group persistence  block group keeps its share, spread over its blocks by undeveloped acres
-    naive C  land only                share = undeveloped acres
-    simple model     Poisson regression on start-of-period features
-    learned surface  gradient-boosted trees with Poisson loss, settings chosen by tract cross-validation on 2011-2018
-Two supporting pieces: (A) dwellings built 2010-2019 x persons per dwelling against the tract change in residents
-2010-2020; (B) the learned surface fitted on both periods and predicted from the state at the end of 2025, with three
-zones (core, edge, west corridor).
-Land rules. LAND_RULE_MAIN: "undeveloped acres" at a state (end of 2010, 2018 or 2025) is the land of every parcel with
-no building at that state, except parcels flagged as likely replaced buildings: built after the state year in a block
-that, at that state, has no vacant or farm land and a dwelling density above the state's 75th percentile (the flag is
-computed separately for each state from that state's own conditions). LAND_RULE_NO_LATER ("no later information in
-the fit"): as the main rule, but at the 2010 state every parcel built after 2018 is left out of the land feature
-altogether, so nothing dated in the test period enters the fit-period features. LAND_RULE_ROBUST: developable land
-today only. The superseded symmetric rule (LAND_RULE_PLAIN, no flag) is scored once for a note row.
-What cannot be isolated (also a note row of landing_validation.csv): the past states are reconstructed from the parcel
-roll of 2026, so "built later" and "still vacant" are known only with hindsight; roads and the limits of the other
-municipalities are those of 2026; dwelling-unit estimates use medians over all years; agricultural parcels count whole
-as undeveloped under every rule.
+A self-contained script. Both models are gradient-boosted trees with Poisson loss that give every 2020 census block an
+expected number of new dwellings from start-of-period block features; only "where" is used, the amount is given.
+    hindcast model    tuned (tract cross-validation), fitted and corrected on 2011-2018 from a housing stock with every
+                      parcel dated after 2018 removed and its dwelling units re-estimated from the parcels left; its
+                      zones use the 2010 urban area; no record of 2019-2025 enters it. Scored on 2019-2025 (2018 state
+                      as known by 2018) against three naive methods (block persistence, block-group persistence, land
+                      only) and a Poisson regression at block, block-group and tract level, paired tract-bootstrap
+                      intervals
+    production model  fitted on both periods (2010 and 2018 states, full stock) with the hindcast's settings; its
+                      correction is raked on the forward predictions of the same procedure as it stood at the end of
+                      2018 (the hindcast surface, 2018 state -> 2019-2025), against the recorded 2019-2025 shares, so it
+                      removes the lean the procedure shows when it forecasts forward; saved for the population-and-
+                      housing layer
+Correction: the four groups are zone_core, zone_west_corridor, zone_edge (zone flags at the period's start state) and
+rebuilding (blocks with no undeveloped acres at that state). Iterative proportional fitting over the four binary
+groups gives multipliers for inside and outside each group; a block's correction is the product of its four factors.
+The hindcast is corrected in-sample on 2011-2018 only; the production model on the 2019-2025 forward predictions.
+SHAP: TreeSHAP values of the production surface for every block at the 2025 state (log scale of its prediction),
+saved per block and summarized per feature.
+Land rule: "undeveloped acres" at a state (end of 2010, 2018 or 2025) is the land of every parcel with no building at
+that state, except parcels flagged as likely replaced buildings: built after the state year in a block that, at that
+state, has no vacant or farm land and a dwelling density above the state's 75th percentile (flag computed separately
+for each state). What cannot be isolated: past states are reconstructed from the parcel roll of 2026, so "built later"
+and "still vacant" are known only with hindsight; roads and the limits of the other municipalities are those of today;
+the production model's dwelling-unit estimates use medians over all years (the hindcast's, over the records known by
+2018); agricultural parcels count whole as undeveloped. The 2018 state of the hindcast's scoring counts parcels dated 2019-2025 as land at 2018 (their
+build year says they were vacant then); likely replaced buildings are flagged, the rest is a known limit.
 
-Inputs (read only): research_v3/data/scenarios/housing_stock.parquet (one row per parcel), the 2020 and 2010 census
-blocks, Gainesville city limits and annexation history, the other municipalities, the 2020 urban areas, the
-OpenStreetMap drive network, the county E911 road centerlines and the city's new-residential permits.
-Outputs: research_v3/data/scenarios/landing_*.{parquet,csv} (listed in landing_files.csv). Run this file with Python;
-the notebook research_v3/notebooks/W3_landing.ipynb imports its functions instead.
+Inputs (read only): research_v3/data/scenarios/housing_stock.parquet (one row per parcel), the 2020 census blocks,
+Gainesville city limits and annexation history, the other municipalities, the 2020 and 2010 urban areas, the OpenStreetMap
+drive network and the county E911 road centerlines.
+Outputs: research_v3/data/scenarios_v4/landing_*.{parquet,csv,joblib} and block_zones.csv (listed in landing_files.csv).
+Run from research_v3/code with: python -m scenarios.landing
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import subprocess
+from datetime import datetime
 from itertools import product
 from pathlib import Path
 
 import geopandas as gpd
+import joblib
 import numpy as np
 import osmnx as ox
 import pandas as pd
 import pyarrow.parquet as pq
+import shap
 from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.inspection import permutation_importance
 from sklearn.metrics import mean_poisson_deviance
-from sklearn.linear_model import LinearRegression, PoissonRegressor
+from sklearn.linear_model import PoissonRegressor
 from sklearn.model_selection import GroupKFold
 from sklearn.neighbors import KDTree
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
+
+from scenarios import housing_stock
 
 # =============================================================================================
 # Constants
@@ -54,7 +66,10 @@ from sklearn.preprocessing import FunctionTransformer, StandardScaler
 # --- Locations ---------------------------------------------------------------------------------
 PROJECT_ROOT = Path(__file__).resolve().parents[3]                    # [DESIGN] this file lives in research_v3/code/scenarios/
 RAW_DIR = PROJECT_ROOT / "data" / "raw" / "gnv_alachua"               # [SOURCE] raw downloads, read only
-OUTPUT_DIR = PROJECT_ROOT / "research_v3" / "data" / "scenarios"      # [DESIGN] inputs of the scenario generator and all outputs
+OUTPUT_DIR = PROJECT_ROOT / "research_v3" / "data" / "scenarios"      # [DESIGN] inputs of the scenario generator (read only)
+V4_DIR = PROJECT_ROOT / "research_v3" / "data" / "scenarios_v4"       # [DESIGN] every output of the reworked generator
+PROVENANCE_JSON = V4_DIR / "provenance.json"                           # [DESIGN] commit, seeds and input hashes of those outputs
+HASH_CHUNK_BYTES = 1 << 20                                             # [DESIGN] read size when hashing a file
 HOUSING_STOCK_PARQUET = OUTPUT_DIR / "housing_stock.parquet"          # [SOURCE] one row per parcel (housing_stock.py)
 BLOCKS_2020_GPKG = RAW_DIR / "census2020_blocks_alachua.gpkg"         # [SOURCE] 2020 blocks: GEOID, AREALAND, POP100, HU100
 BLOCKS_2010_CSV = RAW_DIR / "census2010_blocks_alachua.csv"           # [SOURCE] 2010 block points: POP100, HU100, INTPTLON/LAT
@@ -62,19 +77,36 @@ CITY_LIMITS_GPKG = RAW_DIR / "gainesville_city_limits_2026.gpkg"      # [SOURCE]
 ANNEXATIONS_GPKG = RAW_DIR / "gainesville_annexation_history.gpkg"    # [SOURCE] annexed areas with ANNEX_YEAR (1869-2026)
 MUNICIPALITIES_GPKG = RAW_DIR / "alachua_municipalities.gpkg"         # [SOURCE] nine municipal boundaries, 2026
 URBAN_AREAS_GPKG = RAW_DIR / "census2020_urban_areas_alachua_bbox.gpkg"   # [SOURCE] 2020 census urban areas
+URBAN_AREAS_2010_GPKG = RAW_DIR / "census2010_urban_areas_alachua_bbox.gpkg"   # [SOURCE] 2010 census urban areas (TIGER
+                                             # 2010 tl_2010_us_uac10, cut to the county box): the hindcast's zones
 DRIVE_GRAPHML = RAW_DIR / "alachua_drive.graphml"                     # [SOURCE] OpenStreetMap drive network (OSMnx, 2026-10)
 CENTERLINES_GPKG = RAW_DIR / "alachua_e911_road_centerlines.gpkg"     # [SOURCE] county E911 centerlines with STROUTE
-PERMITS_GPKG = RAW_DIR / "gainesville_permits_residential_new_2011_2023.gpkg"   # [SOURCE] city new-residential permits
-OUTPUT_FILES = {                                                      # [DESIGN] output name -> file
-    "blocks": OUTPUT_DIR / "landing_blocks.parquet",
-    "validation": OUTPUT_DIR / "landing_validation.csv",
-    "settings": OUTPUT_DIR / "landing_settings.csv",
-    "importance": OUTPUT_DIR / "landing_importance.csv",
-    "potential": OUTPUT_DIR / "landing_potential.parquet",
-    "residents": OUTPUT_DIR / "landing_dwellings_vs_residents.csv",
-    "zones": OUTPUT_DIR / "landing_zones_summary.csv",
-    "block_zones": OUTPUT_DIR / "block_zones.csv",
-    "files": OUTPUT_DIR / "landing_files.csv"}
+GENERATOR_INPUTS = [                                                   # [DESIGN] files the reworked generator reads
+    RAW_DIR / "bebr_alachua_projections_2026.csv", BLOCKS_2020_GPKG, BLOCKS_2010_CSV, CITY_LIMITS_GPKG,
+    ANNEXATIONS_GPKG, MUNICIPALITIES_GPKG, URBAN_AREAS_GPKG, URBAN_AREAS_2010_GPKG, DRIVE_GRAPHML, CENTERLINES_GPKG, HOUSING_STOCK_PARQUET,
+    PROJECT_ROOT / "research_v3" / "data" / "building_fires.parquet",
+    PROJECT_ROOT / "research_v3" / "data" / "unit_responses.parquet",
+    PROJECT_ROOT / "research_v3" / "data" / "units.csv",
+    PROJECT_ROOT / "research_v3" / "data" / "calibration" / "assembly_per_fire.csv",
+    PROJECT_ROOT / "research_v3" / "data" / "response_matrix.csv",
+    PROJECT_ROOT / "data" / "raw" / "alachua_parcels" / "address_points.csv",
+    PROJECT_ROOT / "data" / "raw" / "growth" / "gainesville_fire_rescue_responses.parquet",
+    RAW_DIR / "alachua_population_pep_2010_2024.csv",
+    PROJECT_ROOT / "research_v3" / "data" / "call_codes.csv",
+    PROJECT_ROOT / "research_v3" / "data" / "calibration" / "fit_roster.csv",
+    PROJECT_ROOT / "research_v3" / "data" / "calibration" / "fit_days_in_service.csv",
+    *sorted((PROJECT_ROOT / "data" / "raw" / "nfirs_alachua").glob("*_basicincident.csv"))]
+OUTPUT_FILES = {                                                      # [DESIGN] output name -> file (never in OUTPUT_DIR)
+    "blocks": V4_DIR / "landing_blocks.parquet",
+    "validation": V4_DIR / "landing_validation.csv",
+    "settings": V4_DIR / "landing_settings.csv",
+    "potential": V4_DIR / "landing_potential.parquet",
+    "calibration": V4_DIR / "landing_calibration.csv",
+    "shap_summary": V4_DIR / "landing_shap_summary.csv",
+    "shap_blocks": V4_DIR / "landing_shap_blocks.parquet",
+    "zones": V4_DIR / "landing_zones_summary.csv",
+    "block_zones": V4_DIR / "block_zones.csv",
+    "files": V4_DIR / "landing_files.csv"}
 
 # --- Coordinates and units ------------------------------------------------------------------------
 GEOGRAPHIC_CRS = "EPSG:4326"                 # [SOURCE] longitude / latitude of every input
@@ -113,11 +145,14 @@ METHOD_NAIVE_B = "naive B: block-group persistence"      # [DESIGN]
 METHOD_NAIVE_C = "naive C: land only"                    # [DESIGN]
 METHOD_POISSON = "simple model: Poisson regression"      # [DESIGN]
 METHOD_BOOSTING = "learned surface: boosted trees"       # [DESIGN]
-METHODS = [METHOD_NAIVE_A, METHOD_NAIVE_B, METHOD_NAIVE_C, METHOD_POISSON, METHOD_BOOSTING]   # [DESIGN]
-MODEL_METHODS = [METHOD_POISSON, METHOD_BOOSTING]        # [DESIGN]
+METHOD_BOOSTING_CORRECTED = "corrected surface: boosted trees x group multipliers"   # [DESIGN] the hindcast model as used
+METHODS = [METHOD_NAIVE_A, METHOD_NAIVE_B, METHOD_NAIVE_C, METHOD_POISSON, METHOD_BOOSTING,
+           METHOD_BOOSTING_CORRECTED]                    # [DESIGN]
+MODEL_METHODS = [METHOD_POISSON, METHOD_BOOSTING, METHOD_BOOSTING_CORRECTED]   # [DESIGN]
 NAIVE_METHODS = [METHOD_NAIVE_A, METHOD_NAIVE_B, METHOD_NAIVE_C]   # [DESIGN]
 SHARE_COLUMN = {METHOD_NAIVE_A: "share_naive_a", METHOD_NAIVE_B: "share_naive_b", METHOD_NAIVE_C: "share_naive_c",
-                METHOD_POISSON: "share_poisson", METHOD_BOOSTING: "share_boosting"}   # [DESIGN]
+                METHOD_POISSON: "share_poisson", METHOD_BOOSTING: "share_boosting",
+                METHOD_BOOSTING_CORRECTED: "share_boosting_corrected"}   # [DESIGN]
 POISSON_ALPHA = 1e-4                         # [DESIGN] near-unpenalised L2 strength on standardised features
 POISSON_MAX_ITER = 3000                      # [DESIGN] enough for the lbfgs solver to converge here
 BOOSTING_GRID = {"max_depth": [2, 3, 5], "learning_rate": [0.03, 0.1], "max_iter": [100, 300]}   # [DESIGN] small grid
@@ -125,39 +160,35 @@ BOOSTING_GRID_NEXT_STEP = {"max_depth": (1, 8), "learning_rate": (0.01, 0.3), "m
                                              # below / above each end of the grid, used when a corner of the grid is chosen
 CV_FOLDS = 5                                 # [DESIGN] GroupKFold folds, tracts as groups (fit period only)
 CV_SELECTION_LEVEL = "block"                 # [DESIGN] settings chosen by pooled out-of-fold allocation error at this level
-RANDOM_SEED = 20261124                       # [DESIGN] seed of every random step (boosting, bootstrap, permutation)
+RANDOM_SEED = 20261124                       # [DESIGN] seed of every random step (boosting, bootstrap)
 
 # --- Scoring -------------------------------------------------------------------------------------------
 UNIT_LEVELS = {"block": "census_block", "block_group": "census_block_group", "tract": "census_tract"}   # [DESIGN]
 TOP_BLOCK_SHARE = 0.10                       # [DESIGN] "10% of blocks a method ranks highest"
-BOOTSTRAP_RESAMPLES = 1000                   # [DESIGN] resamples of tracts
+BOOTSTRAP_RESAMPLES = 10_000                 # [DESIGN] resamples of tracts (paired: every method on the same resamples)
 CONFIDENCE_LEVEL = 0.95                      # [DESIGN]
-PERMUTATION_REPEATS = 10                     # [DESIGN] shuffles per feature for permutation importance
-PERMIT_YEARS = (2019, 2023)                  # [DESIGN] permits issued in these years (file ends 2023-02)
 LAND_RULE_MAIN = "no building at the start, likely replaced buildings left out"   # [DESIGN] the rule of every headline score
 LAND_RULE_ROBUST = "developable land today only"   # [DESIGN] lower bound: vacant residential, agricultural, acreage today
-LAND_RULE_NO_LATER = "no later information in the fit"   # [DESIGN] main rule; at the 2010 state parcels built after
-                                                          # 2018 are left out of the land feature altogether
-LAND_RULE_PLAIN = "no building at the start (symmetric, superseded)"   # [DESIGN] scored only for one note row
 FLAG_STATE_YEARS = (2010, 2018, 2025)        # [DESIGN] states with their own replaced-building flag (fit, test, surface)
-RECONSTRUCTION_LIMITS = ("past states are reconstructed from the parcel roll of 2026, so 'built later' and 'still "
-                         "vacant' are known only with hindsight; roads and the limits of the other municipalities are "
-                         "those of 2026; dwelling-unit estimates use medians over all years; agricultural parcels count "
-                         "whole as undeveloped under every rule")   # [DESIGN] what the land rules cannot isolate
 NO_BUILDING_TODAY_GROUPS = ["vacant_residential", "vacant_non_residential"]   # [DESIGN] count when the roll lists no building
 WHOLE_LAND_GROUPS = ["agricultural", "acreage_not_agricultural"]   # [DESIGN] count whole, with or without a farm home
 REDEVELOPMENT_DENSITY_QUANTILE = 0.75        # [DESIGN] a likely replaced building: block density at the start above this
                                              # quantile of the blocks with dwellings, and no undeveloped land other than land built later
-ROBUST_PREDICTION_COLUMN = "predicted_new_dwellings_per_7_years_developable_today_only"   # [DESIGN]
 NOT_A_LAND_RULE = "not applicable"           # [DESIGN] land_rule of rows that use no land feature
 OUTCOME_ALL = "all new dwellings"            # [DESIGN] outcome variants
 OUTCOME_NO_ESTIMATES = "living-area estimates removed"   # [DESIGN]
 TEST_ID = "V1"                               # [DESIGN]
 
-# --- Supporting pieces ------------------------------------------------------------------------------------
-RESIDENT_CHECK_YEARS = (2010, 2019)          # [DESIGN] dwellings built in these years against residents 2010 -> 2020
-DISAGREEING_TRACTS_SHOWN = 6                 # [DESIGN] tracts listed where the two disagree most
-GAINESVILLE_URBAN_AREA_GEOID = "32167"       # [SOURCE] Gainesville, FL Urban Area (2020)
+# --- Correction of the two models ------------------------------------------------------------------------
+CALIBRATION_GROUPS = ["zone_core", "zone_west_corridor", "zone_edge", "rebuilding"]   # [DESIGN] binary groups of the
+                                             # correction; rebuilding = no undeveloped acres at the period's start
+RAKING_TOLERANCE = 1e-12                     # [DESIGN] largest gap between a group's corrected share and its target
+RAKING_MAX_ROUNDS = 10_000                   # [DESIGN] rounds of proportional fitting before giving up
+HINDCAST_MODEL_FILE = V4_DIR / "landing_hindcast_model.joblib"       # [DESIGN] fitted hindcast model + multipliers
+PRODUCTION_MODEL_FILE = V4_DIR / "landing_production_model.joblib"   # [DESIGN] fitted production model + multipliers
+
+# --- Zones ------------------------------------------------------------------------------------------------
+GAINESVILLE_URBAN_AREA_GEOID = "32167"       # [SOURCE] Gainesville, FL Urban Area (2020) / Urbanized Area (2010)
 CORE_MAX_UNDEVELOPED_SHARE = 0.5             # [DESIGN] zone_core: inside the urban area and undeveloped share below this
 # zone_edge: every block outside the Gainesville urban area (small towns and rural county)   [DESIGN]
 WEST_CORRIDOR_BAND_M = 3000                  # [DESIGN] zone_west_corridor: within this distance of SR 26 or SR 24, west of I-75
@@ -241,6 +272,70 @@ def prior_window(state_year: int) -> tuple[int, int]:
     return state_year - PRIOR_WINDOW_YEARS + 1, state_year
 
 
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file's bytes; used for the provenance of the reworked generator and the archive check.
+
+    Input:  path (Path of an existing file).
+    Output: str, 64 hex digits, e.g. "3fa1...".
+
+    Example:
+        >>> file_sha256(HOUSING_STOCK_PARQUET)[:8]
+    """
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(HASH_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def update_provenance(section: str, payload: dict, verbose: bool = VERBOSE) -> dict:
+    """Merge one section into provenance.json of the reworked generator and stamp the code commit and the time.
+
+    Every step that writes into V4_DIR records here what it read (file -> SHA-256), its seeds and its outputs, so a
+    reader can tell which code and inputs produced a file. Besides the commit, the section keeps whether the code
+    folder had uncommitted changes and the SHA-256 of every module in it, so uncommitted code is identified too. A
+    section written again replaces the old one.
+
+    Input:  section (str, e.g. "inputs"), payload (dict that json can write, e.g. {"files": {"a.csv": "3fa1..."}}).
+    Output: dict, the whole provenance after the merge (also written to PROVENANCE_JSON).
+
+    Example:
+        >>> update_provenance("seeds", {"train_hypercube_seed": 2026120601})["sections"]["seeds"]
+    """
+    provenance = json.loads(PROVENANCE_JSON.read_text()) if PROVENANCE_JSON.exists() else {"sections": {}}
+    git = lambda *arguments: subprocess.run(["git", "-C", str(PROJECT_ROOT), *arguments], capture_output=True,
+                                            text=True, check=True).stdout.strip()
+    code_folder = Path(__file__).resolve().parent
+    commit = git("rev-parse", "HEAD")
+    provenance["sections"][section] = {**payload, "written_at": datetime.now().isoformat(timespec="seconds"),
+                                       "code_commit": commit,
+                                       "code_uncommitted_changes": bool(git("status", "--porcelain", "--", str(code_folder))),
+                                       "code_files_sha256": {path.name: file_sha256(path) for path in sorted(code_folder.glob("*.py"))}}
+    V4_DIR.mkdir(parents=True, exist_ok=True)
+    PROVENANCE_JSON.write_text(json.dumps(provenance, indent=2, sort_keys=True))
+    if verbose:
+        print(f"provenance: section '{section}' written ({len(payload)} keys), commit {commit[:7]}")
+    return provenance
+
+
+def record_generator_inputs(verbose: bool = VERBOSE) -> dict:
+    """Hash every input file of the reworked generator into the "inputs" section of provenance.json, with the seed
+    of the landing models; the scenario table adds the seeds of its sets when it is built.
+
+    Input:  none (reads GENERATOR_INPUTS).
+    Output: dict relative path -> SHA-256 (also written).
+
+    Example:
+        >>> list(record_generator_inputs(verbose=False))[:2]   # ['data/raw/gnv_alachua/bebr_alachua_projections_2026.csv', ...]
+    """
+    hashes = {str(path.relative_to(PROJECT_ROOT)): file_sha256(path) for path in GENERATOR_INPUTS}
+    update_provenance("inputs", {"files": hashes, "landing_random_seed": RANDOM_SEED}, verbose)
+    if verbose:
+        for name, digest in hashes.items():
+            print(f"  {digest[:12]}  {name}")
+    return hashes
+
+
 # =============================================================================================
 # Inputs
 # =============================================================================================
@@ -299,8 +394,10 @@ def read_housing_stock(blocks: gpd.GeoDataFrame, verbose: bool = VERBOSE) -> pd.
     Output: DataFrame, one row per parcel (108,929), columns parcel_id, census_block, census_block_group,
             census_tract, stock_group, dwelling_kind, dwelling_units (int), dwelling_units_source, land_area_acres
             (float, missing -> 0), is_developable_land (bool), has_building_today (bool, roll lists a building),
-            dating_year (Int64; <NA> = before every period), is_living_area_estimate (bool), x, y (metres). The
-            replaced-building flags of each state are added by flag_redevelopment (flagged_replaced_<state year>).
+            dating_year (Int64; <NA> = before every period), is_living_area_estimate (bool), x, y (metres), and the
+            roll fields of the dwelling-unit estimate (NO_RES_UNT, actual_year_built, living_area_sqft) that the
+            hindcast re-runs on the records known by 2018. The replaced-building flags of each state are added by
+            flag_redevelopment (flagged_replaced_<state year>).
 
     Example:
         >>> stock = read_housing_stock(blocks, verbose=False)
@@ -316,6 +413,9 @@ def read_housing_stock(blocks: gpd.GeoDataFrame, verbose: bool = VERBOSE) -> pd.
     stock["has_building_today"] = raw["building_count"].fillna(0).to_numpy() > 0
     stock["dating_year"] = raw["actual_year_built"].where(~raw["year_built_is_placeholder"].fillna(False))
     stock["is_living_area_estimate"] = raw["dwelling_units_source"].fillna("").str.startswith(LIVING_AREA_SOURCE_PREFIX)
+    stock["NO_RES_UNT"] = raw["roll_unit_count"]
+    stock["actual_year_built"] = raw["actual_year_built"]
+    stock["living_area_sqft"] = raw["living_area_sqft"]
     points = gpd.GeoSeries(gpd.points_from_xy(raw["longitude"], raw["latitude"]), crs=GEOGRAPHIC_CRS).to_crs(METRIC_CRS)
     stock["x"], stock["y"] = points.x.to_numpy(), points.y.to_numpy()
     unknown_blocks = ~stock["census_block"].isin(blocks["census_block"])
@@ -448,20 +548,22 @@ def city_limit_features(blocks: gpd.GeoDataFrame, year: int, verbose: bool = VER
     return features
 
 
-def zone_geometry(blocks: gpd.GeoDataFrame, edges: gpd.GeoDataFrame, verbose: bool = VERBOSE) -> pd.DataFrame:
-    """Geometry parts of the three zones: inside the Gainesville urban area (2020), distance to its boundary, west of
-    I-75 and distance to SR 26 / SR 24.
+def zone_geometry(blocks: gpd.GeoDataFrame, edges: gpd.GeoDataFrame, urban_areas_file: Path = URBAN_AREAS_GPKG,
+                  verbose: bool = VERBOSE) -> pd.DataFrame:
+    """Geometry parts of the three zones: inside the Gainesville urban area (2020 for the generator, 2010 for the
+    hindcast), distance to its boundary, west of I-75 and distance to SR 26 / SR 24.
 
-    Urban areas of 2020 are built from whole blocks, so "inside" uses the block's representative point.
+    Urban areas are built from whole census blocks, so "inside" uses the block's representative point.
 
-    Input:  blocks (from read_blocks), edges (from read_drive_edges).
+    Input:  blocks (from read_blocks), edges (from read_drive_edges), urban_areas_file (URBAN_AREAS_GPKG or
+            URBAN_AREAS_2010_GPKG; GEOID column, Gainesville = GAINESVILLE_URBAN_AREA_GEOID in both).
     Output: DataFrame, one row per block, columns census_block, inside_urban_area (bool), distance_urban_boundary_m,
             west_of_interstate (bool), distance_sr26_sr24_m.
 
     Example:
         >>> zone_geometry(blocks, edges, verbose=False)["inside_urban_area"].sum()
     """
-    urban_areas = gpd.read_file(URBAN_AREAS_GPKG).to_crs(METRIC_CRS)
+    urban_areas = gpd.read_file(urban_areas_file).to_crs(METRIC_CRS)
     urban_area = urban_areas.loc[urban_areas["GEOID"].astype(str) == GAINESVILLE_URBAN_AREA_GEOID].union_all()
     centroids = gpd.GeoSeries(gpd.points_from_xy(blocks["centroid_x"], blocks["centroid_y"]), crs=METRIC_CRS)
     centerlines = gpd.read_file(CENTERLINES_GPKG).to_crs(METRIC_CRS)
@@ -517,12 +619,9 @@ def parcel_state(stock: pd.DataFrame, state_year: int, land_rule: str = LAND_RUL
     undeveloped_acres by land rule:
         LAND_RULE_MAIN      parcels built after the state year + no_building_today land (each parcel once), without
                             the parcels flagged at this state (flagged_replaced_<state year>, likely replaced buildings)
-        LAND_RULE_NO_LATER  the main rule; at a state before the test period's start, parcels built after that start
-                            (2018) are left out altogether
-        LAND_RULE_ROBUST    developable land today (is_developable_land)
-        LAND_RULE_PLAIN     the main rule with the flagged parcels counted (superseded; note row only)
+        LAND_RULE_ROBUST    developable land today (is_developable_land); used only for its rule-free columns
 
-    Input:  stock (from read_housing_stock), state_year (int, e.g. 2010), land_rule (one of the three).
+    Input:  stock (from read_housing_stock), state_year (int, e.g. 2010), land_rule (one of the two).
     Output: DataFrame, one row per parcel, columns census_block, dwellings, new_prior, undeveloped_acres,
             no_building_today_acres.
 
@@ -536,15 +635,14 @@ def parcel_state(stock: pd.DataFrame, state_year: int, land_rule: str = LAND_RUL
     group = stock["stock_group"]
     no_building_today = ((group.isin(NO_BUILDING_TODAY_GROUPS) & ~stock["has_building_today"])
                          | group.isin(WHOLE_LAND_GROUPS)).to_numpy(dtype=bool)
-    if land_rule in (LAND_RULE_MAIN, LAND_RULE_NO_LATER):
+    if land_rule == LAND_RULE_MAIN:
         flag_column = f"flagged_replaced_{state_year}"
         assert flag_column in stock, f"{flag_column} missing: run flag_redevelopment first"
-        main = (built_after | no_building_today) & ~stock[flag_column].to_numpy(dtype=bool)
-    test_start = period_start_year(TEST_YEARS)
-    later = (dated > test_start).fillna(False).to_numpy(dtype=bool) if state_year < test_start else np.zeros(len(stock), bool)
-    counted = {LAND_RULE_MAIN: lambda: main, LAND_RULE_NO_LATER: lambda: main & ~later,
-               LAND_RULE_ROBUST: lambda: stock["is_developable_land"].to_numpy(dtype=bool),
-               LAND_RULE_PLAIN: lambda: built_after | no_building_today}[land_rule]()
+        counted = (built_after | no_building_today) & ~stock[flag_column].to_numpy(dtype=bool)
+    elif land_rule == LAND_RULE_ROBUST:
+        counted = stock["is_developable_land"].to_numpy(dtype=bool)
+    else:
+        raise ValueError(f"unknown land rule {land_rule!r}")
     return pd.DataFrame({
         "census_block": stock["census_block"].to_numpy(),
         "dwellings": np.where(~built_after, stock["dwelling_units"], 0),
@@ -965,7 +1063,8 @@ def compare_methods(test_table: pd.DataFrame, shares: pd.DataFrame, test_name_pr
     """
     tract_order = np.sort(test_table["census_tract"].unique())
     weights = tract_resample_weights(len(tract_order))
-    pairs = [(model, naive) for model in MODEL_METHODS for naive in NAIVE_METHODS] + [(METHOD_BOOSTING, METHOD_POISSON)]
+    pairs = [(model, naive) for model in MODEL_METHODS for naive in NAIVE_METHODS] + \
+        [(METHOD_BOOSTING, METHOD_POISSON), (METHOD_BOOSTING_CORRECTED, METHOD_POISSON)]
     tail = (1 - CONFIDENCE_LEVEL) / 2
     rows = []
     for outcome_label, outcome_column in [(OUTCOME_ALL, "new_dwellings"), (OUTCOME_NO_ESTIMATES, "new_dwellings_no_estimates")]:
@@ -983,88 +1082,6 @@ def compare_methods(test_table: pd.DataFrame, shares: pd.DataFrame, test_name_pr
     if verbose:
         print(pd.DataFrame(rows)[["test_name", "unit_level", "method", "value", "ci_low", "ci_high", "note"]].round(3).to_string(), "\n")
     return [{**row, "land_rule": land_rule} for row in rows]
-
-
-def permit_counts(blocks: gpd.GeoDataFrame, verbose: bool = VERBOSE) -> pd.DataFrame:
-    """City permits for new residential buildings issued in PERMIT_YEARS, counted by block, with the city flag.
-
-    City blocks: centroid inside the city limits at the end of the last permit year. Permits without a point are dropped.
-
-    Input:  blocks (from read_blocks).
-    Output: DataFrame, one row per block, columns census_block, permits (count), is_city_block (bool).
-
-    Example:
-        >>> permit_counts(blocks, verbose=False)["permits"].sum()
-    """
-    raw = gpd.read_file(PERMITS_GPKG)
-    show_table("city new-residential permits (input)", raw.drop(columns="geometry"), verbose)
-    issued_year = pd.to_datetime(raw["issue"]).dt.year
-    permits = raw[issued_year.between(*PERMIT_YEARS) & raw.geometry.notna()].to_crs(METRIC_CRS)
-    located = gpd.sjoin(permits[["geometry"]], blocks[["census_block", "geometry"]], predicate="within", how="left")
-    counts = located["census_block"].value_counts()
-    city = city_limit_features(blocks, PERMIT_YEARS[1], verbose)
-    table = pd.DataFrame({"census_block": blocks["census_block"].to_numpy(),
-                          "permits": blocks["census_block"].map(counts).fillna(0).astype(int).to_numpy(),
-                          "is_city_block": city["inside_city_limits"].astype(bool).to_numpy()})
-    if verbose:
-        print(f"permits issued {PERMIT_YEARS[0]}-{PERMIT_YEARS[1]} with a point: {len(permits):,} (no point: "
-              f"{int((issued_year.between(*PERMIT_YEARS) & raw.geometry.isna()).sum())}); outside every block "
-              f"{int(located['census_block'].isna().sum())}; in non-city blocks {table.loc[~table['is_city_block'], 'permits'].sum()}")
-        show_table("permits by block", table[table["permits"] > 0], verbose)
-    return table
-
-
-def permit_cross_check(test_table: pd.DataFrame, shares: pd.DataFrame, permits: pd.DataFrame) -> list[dict]:
-    """Allocation error of every method restricted to city blocks (shares renormalised) against permit counts; one
-    permit is one building, so this checks location, not units. The observed 2019-2025 dwellings are scored the same
-    way as a reference (how far units and buildings differ).
-
-    Input:  test_table, shares (as in score_hindcast), permits (from permit_counts, same block order).
-    Output: list of validation rows.
-
-    Example:
-        >>> rows = permit_cross_check(test_table, test_shares, permits)
-    """
-    city = permits["is_city_block"].to_numpy()
-    observed = permits["permits"].to_numpy(dtype=float)[city]
-    candidates = {method: shares[SHARE_COLUMN[method]].to_numpy()[city] for method in METHODS}
-    candidates["reference: observed new dwellings 2019-2025"] = test_table["new_dwellings"].to_numpy(dtype=float)[city]
-    rows = []
-    for method, predicted in candidates.items():
-        for level, column in UNIT_LEVELS.items():
-            rows.append(validation_row(f"city permits {PERMIT_YEARS[0]}-{PERMIT_YEARS[1]}", level, method, "allocation_error",
-                                       allocation_error(predicted, observed, test_table[column][city]),
-                                       int(test_table[column][city].nunique()),
-                                       note=f"city blocks only (limits at end of {PERMIT_YEARS[1]}); {int(observed.sum())} permits"))
-    return rows
-
-
-def permutation_importances(model: HistGradientBoostingRegressor, test_table: pd.DataFrame,
-                            verbose: bool = VERBOSE) -> pd.DataFrame:
-    """Permutation importance of the learned surface's features on the test period: the rise in block-level allocation
-    error when one feature's column is shuffled (PERMUTATION_REPEATS shuffles, seeded).
-
-    Input:  model (fitted learned surface), test_table (from period_table for TEST_YEARS).
-    Output: DataFrame, one row per feature, columns feature, rise_in_allocation_error_mean, rise_in_allocation_error_sd,
-            rank (1 = most important).
-
-    Example:
-        >>> permutation_importances(models[METHOD_BOOSTING], test_table, verbose=False).head(3)
-    """
-    block_ids = test_table["census_block"]
-
-    def negative_allocation_error(estimator, features, observed):
-        return -allocation_error(estimator.predict(features), np.asarray(observed), block_ids)
-
-    result = permutation_importance(model, test_table[FEATURES], test_table["new_dwellings"].to_numpy(dtype=float),
-                                    scoring=negative_allocation_error, n_repeats=PERMUTATION_REPEATS,
-                                    random_state=RANDOM_SEED)
-    table = pd.DataFrame({"feature": FEATURES, "rise_in_allocation_error_mean": result.importances_mean,
-                          "rise_in_allocation_error_sd": result.importances_std})
-    table = table.sort_values("rise_in_allocation_error_mean", ascending=False).reset_index(drop=True)
-    table["rank"] = np.arange(1, len(table) + 1)
-    show_table("permutation importance (test period, block allocation error)", table, verbose, rows=len(table))
-    return table
 
 
 def redevelopment_condition(blocks: pd.DataFrame, stock: pd.DataFrame, state_year: int) -> pd.DataFrame:
@@ -1093,13 +1110,15 @@ def redevelopment_condition(blocks: pd.DataFrame, stock: pd.DataFrame, state_yea
     return condition
 
 
-def flag_redevelopment(blocks: pd.DataFrame, stock: pd.DataFrame, verbose: bool = VERBOSE) -> tuple[pd.DataFrame, list[dict]]:
-    """Flag likely replaced buildings separately for each state of FLAG_STATE_YEARS: a parcel built after the state year
-    in a block where redevelopment_condition applies at that state. The main land rule does not count their land as
-    undeveloped at that state. The flag is rough: it also catches infill on a lot that was vacant but sits in a dense
-    block.
+def flag_redevelopment(blocks: pd.DataFrame, stock: pd.DataFrame, state_years: tuple[int, ...] = FLAG_STATE_YEARS,
+                       verbose: bool = VERBOSE) -> tuple[pd.DataFrame, list[dict]]:
+    """Flag likely replaced buildings separately for each given state: a parcel built after the state year in a block
+    where redevelopment_condition applies at that state. The main land rule does not count their land as undeveloped
+    at that state. The flag is rough: it also catches infill on a lot that was vacant but sits in a dense block. The
+    hindcast model flags only the 2010 state of its cut stock (state_years=(2010,)).
 
-    Input:  blocks (from read_blocks), stock (from read_housing_stock).
+    Input:  blocks (from read_blocks), stock (from read_housing_stock), state_years (states to flag, default 2010,
+            2018 and 2025).
     Output: (stock with one bool column flagged_replaced_<state year> per state, validation rows: per state the number of
             flagged parcels; per period the share of its new dwellings flagged at its start and the share in blocks
             whose undeveloped land is all land built later).
@@ -1109,7 +1128,7 @@ def flag_redevelopment(blocks: pd.DataFrame, stock: pd.DataFrame, verbose: bool 
     """
     stock = stock.copy()
     rows, conditions = [], {}
-    for state_year in FLAG_STATE_YEARS:
+    for state_year in state_years:
         condition = redevelopment_condition(blocks, stock, state_year)
         conditions[state_year] = condition
         built_after = (stock["dating_year"] > state_year).fillna(False).to_numpy(dtype=bool)
@@ -1125,6 +1144,8 @@ def flag_redevelopment(blocks: pd.DataFrame, stock: pd.DataFrame, verbose: bool 
                   f"{int(built_after.sum()):,} parcels built later flagged")
     for label, period_years in [(PERIOD_FIT, FIT_YEARS), (PERIOD_TEST, TEST_YEARS)]:
         start = period_start_year(period_years)
+        if start not in conditions:                              # period whose start state was not flagged
+            continue
         built_in_period = stock["dating_year"].between(*period_years).fillna(False).to_numpy(dtype=bool)
         in_only_later = stock["census_block"].map(conditions[start]["no_other_land"]).to_numpy(dtype=bool)
         flagged = built_in_period & stock[f"flagged_replaced_{start}"].to_numpy(dtype=bool)
@@ -1179,152 +1200,6 @@ def rebuilding_rates(blocks: pd.DataFrame, stock: pd.DataFrame, min_dwellings: i
               f"q0.90 {rates['rate'].quantile(0.9):.5f}; among the blocks that rebuilt: median {rebuilt.median():.5f}, "
               f"q0.90 {rebuilt.quantile(0.9):.5f}; county-wide mean {county_units / county_years:.5f}")
     return rates
-
-
-def rerun_under_land_rule(blocks: pd.DataFrame, stock: pd.DataFrame, geometry: pd.DataFrame, chosen: dict, land_rule: str,
-                          with_comparisons: bool = True, verbose: bool = VERBOSE) -> dict:
-    """Every method rerun with another land rule (LAND_RULE_ROBUST, LAND_RULE_NO_LATER, or LAND_RULE_PLAIN for the note
-    row); the models are refitted
-    with the settings chosen under the main rule (not re-tuned).
-
-    Input:  blocks, stock (with the redevelopment flag), geometry (as above), chosen (settings from tune_boosting),
-            land_rule (str), with_comparisons (bool: also the tract-bootstrap comparisons).
-    Output: dict with "rows" (validation rows: allocation error at three levels, and the comparisons if asked),
-            "fit_table", "test_table" (period tables under this rule), "test_shares" (method_shares output).
-
-    Example:
-        >>> robust = rerun_under_land_rule(blocks, stock, geometry, chosen, LAND_RULE_ROBUST, verbose=False)
-    """
-    fit_table = period_table(blocks, stock, geometry, FIT_YEARS, PERIOD_FIT, land_rule, verbose=False)
-    test_table = period_table(blocks, stock, geometry, TEST_YEARS, PERIOD_TEST, land_rule, verbose=False)
-    shares = method_shares(test_table, fit_models(fit_table, chosen, verbose=False))
-    rows = [row for row in score_hindcast(test_table, shares, land_rule=land_rule) if row["metric"] == "allocation_error"]
-    if with_comparisons:
-        rows += compare_methods(test_table, shares, land_rule=land_rule, verbose=False)
-    if verbose:
-        print(f"land rule: {land_rule}")
-        print(pd.DataFrame(rows)[["test_name", "unit_level", "method", "value", "ci_low", "ci_high"]].round(3).to_string(), "\n")
-    return {"rows": rows, "fit_table": fit_table, "test_table": test_table, "test_shares": shares}
-
-
-def reconstruction_note() -> list[dict]:
-    """One note row saying what the land rules cannot isolate (RECONSTRUCTION_LIMITS).
-
-    Input:  none.
-    Output: list with one validation row (value empty).
-
-    Example:
-        >>> reconstruction_note()[0]["note"][:20]
-    """
-    return [validation_row("limits of the reconstruction (note)", "all", "all methods", "not isolated", np.nan, 0,
-                           land_rule="every rule", note=RECONSTRUCTION_LIMITS)]
-
-
-def superseded_rule_note(plain: dict) -> list[dict]:
-    """One note row with the learned surface's three allocation errors under the superseded symmetric rule.
-
-    Input:  plain (rerun_under_land_rule with LAND_RULE_PLAIN, with_comparisons=False).
-    Output: list with one validation row (value = block level; all three levels in the note).
-
-    Example:
-        >>> superseded_rule_note(plain)[0]["note"]
-    """
-    rows = [row for row in plain["rows"] if row["method"] == METHOD_BOOSTING and OUTCOME_ALL in row["test_name"]]
-    errors = {row["unit_level"]: row["value"] for row in rows}
-    return [validation_row("superseded land rule (note)", "block", METHOD_BOOSTING, "allocation_error", errors["block"],
-                           rows[0]["n"], land_rule=LAND_RULE_PLAIN,
-                           note=f"symmetric rule, all new dwellings, learned surface block / block group / tract: "
-                                f"{errors['block']:.3f} / {errors['block_group']:.3f} / {errors['tract']:.3f}")]
-
-
-def add_robust_prediction(potential: pd.DataFrame, robust: dict, blocks: pd.DataFrame, stock: pd.DataFrame,
-                          geometry: pd.DataFrame, chosen: dict, verbose: bool = VERBOSE) -> pd.DataFrame:
-    """Add the surface fitted and predicted under the robustness rule (developable land today only) as a labelled column
-    next to the main prediction.
-
-    Input:  potential (from landing_potential), robust (rerun_under_land_rule with LAND_RULE_ROBUST), blocks, stock,
-            geometry, chosen (as above).
-    Output: potential with one more column, ROBUST_PREDICTION_COLUMN.
-
-    Example:
-        >>> potential = add_robust_prediction(potential, robust, blocks, stock, geometry, chosen)
-    """
-    surface = fit_surface(robust["fit_table"], robust["test_table"], chosen, verbose)
-    features_end = block_state_features(blocks, stock, geometry, SURFACE_STATE_YEAR, LAND_RULE_ROBUST, verbose=False)
-    predicted = pd.Series(surface.predict(features_end[FEATURES]), index=features_end["census_block"])
-    potential = potential.copy()
-    potential[ROBUST_PREDICTION_COLUMN] = potential["census_block"].map(predicted).to_numpy()
-    if verbose:
-        print(f"robustness surface, county per {SURFACE_HORIZON_YEARS} years: {predicted.sum():,.0f}; correlation of block "
-              f"predictions with the main surface "
-              f"{np.corrcoef(potential[ROBUST_PREDICTION_COLUMN], potential['predicted_new_dwellings_per_7_years'])[0, 1]:.3f}")
-    return potential
-
-
-# =============================================================================================
-# Supporting piece A: dwellings and residents, 2010-2020
-# =============================================================================================
-def dwellings_vs_residents(blocks: gpd.GeoDataFrame, stock: pd.DataFrame, verbose: bool = VERBOSE) -> tuple[pd.DataFrame, list[dict]]:
-    """Change in residents of each 2020 tract 2010 -> 2020 against dwellings built 2010-2019 x the tract's persons per
-    dwelling in 2020 (POP100 / HU100 over its blocks). 2010 block points are placed in the 2020 tract polygons.
-
-    Input:  blocks (from read_blocks), stock (from read_housing_stock).
-    Residents of blocks with no housing unit live in group quarters (dormitories, prisons, nursing homes); their sum
-    per tract is listed as a pointer to institutions.
-
-    Output: (per-tract DataFrame: census_tract, pop_2010, pop_2020, housing_units_2010, housing_units_2020,
-            pop_2010_in_blocks_without_housing_units, pop_2020_in_blocks_without_housing_units, persons_per_dwelling_2020, dwellings_built_2010_2019, observed_change, predicted_change, difference,
-            disagreement_rank (1 = largest |difference|); validation rows with county totals, slope, intercept, R2).
-
-    Example:
-        >>> tracts, rows = dwellings_vs_residents(blocks, stock, verbose=False)
-    """
-    tracts = blocks.dissolve(by="census_tract", aggfunc={"pop_2020": "sum", "housing_units_2020": "sum"}).reset_index()
-    raw_2010 = pd.read_csv(BLOCKS_2010_CSV, dtype={"GEOID": str})
-    show_table("2010 census blocks (input)", raw_2010, verbose)
-    points_2010 = gpd.GeoDataFrame(raw_2010[["POP100", "HU100"]], crs=GEOGRAPHIC_CRS,
-                                   geometry=gpd.points_from_xy(raw_2010["INTPTLON"].astype(float),
-                                                               raw_2010["INTPTLAT"].astype(float))).to_crs(METRIC_CRS)
-    placed = gpd.sjoin_nearest(points_2010, tracts[["census_tract", "geometry"]], how="left", distance_col="distance_m")
-    placed = placed[~placed.index.duplicated()]
-    by_tract_2010 = placed.groupby("census_tract")[["POP100", "HU100"]].sum()
-    built = stock["dating_year"].between(*RESIDENT_CHECK_YEARS).fillna(False).to_numpy(dtype=bool)
-    built_by_tract = stock.loc[built].groupby("census_tract")["dwelling_units"].sum()
-    table = pd.DataFrame({"census_tract": tracts["census_tract"],
-                          "pop_2010": tracts["census_tract"].map(by_tract_2010["POP100"]).fillna(0).astype(int),
-                          "pop_2020": tracts["pop_2020"],
-                          "housing_units_2010": tracts["census_tract"].map(by_tract_2010["HU100"]).fillna(0).astype(int),
-                          "housing_units_2020": tracts["housing_units_2020"]})
-    group_quarters_2010 = placed[(placed["HU100"] == 0)].groupby("census_tract")["POP100"].sum()
-    group_quarters_2020 = blocks[blocks["housing_units_2020"] == 0].groupby("census_tract")["pop_2020"].sum()
-    table["pop_2010_in_blocks_without_housing_units"] = table["census_tract"].map(group_quarters_2010).fillna(0).astype(int)
-    table["pop_2020_in_blocks_without_housing_units"] = table["census_tract"].map(group_quarters_2020).fillna(0).astype(int)
-    table["persons_per_dwelling_2020"] = table["pop_2020"] / table["housing_units_2020"]
-    table["dwellings_built_2010_2019"] = table["census_tract"].map(built_by_tract).fillna(0).astype(int)
-    table["observed_change"] = table["pop_2020"] - table["pop_2010"]
-    table["predicted_change"] = table["dwellings_built_2010_2019"] * table["persons_per_dwelling_2020"]
-    table["difference"] = table["observed_change"] - table["predicted_change"]
-    table["disagreement_rank"] = table["difference"].abs().rank(ascending=False, method="first").astype(int)
-    line = LinearRegression().fit(table[["predicted_change"]], table["observed_change"])
-    r_squared = line.score(table[["predicted_change"]], table["observed_change"])
-    land_rule = NOT_A_LAND_RULE
-    name = f"supporting A: dwellings built {RESIDENT_CHECK_YEARS[0]}-{RESIDENT_CHECK_YEARS[1]} x persons per dwelling vs residents 2010-2020"
-    method = "dwellings x tract persons per dwelling 2020"
-    n_tracts = len(table)
-    rows = [validation_row(name, "county", method, "observed_change_in_residents", float(table["observed_change"].sum()), n_tracts, land_rule=land_rule),
-            validation_row(name, "county", method, "predicted_change_in_residents", float(table["predicted_change"].sum()), n_tracts, land_rule=land_rule),
-            validation_row(name, "county", method, "dwellings_built", float(table["dwellings_built_2010_2019"].sum()), n_tracts, land_rule=land_rule),
-            validation_row(name, "county", method, "census_housing_unit_change", float((table["housing_units_2020"] - table["housing_units_2010"]).sum()), n_tracts, land_rule=land_rule),
-            validation_row(name, "tract", method, "slope_observed_on_predicted", float(line.coef_[0]), n_tracts, land_rule=land_rule),
-            validation_row(name, "tract", method, "intercept", float(line.intercept_), n_tracts, land_rule=land_rule),
-            validation_row(name, "tract", method, "r_squared", float(r_squared), n_tracts, land_rule=land_rule)]
-    if verbose:
-        print(f"2010 block points {len(points_2010):,}; placed outside every 2020 tract (nearest used) "
-              f"{int((placed['distance_m'] > 0).sum())}")
-        print(pd.DataFrame(rows)[["unit_level", "metric", "value"]].round(3).to_string(), "\n")
-        show_table("tracts where the two disagree most", table.sort_values("disagreement_rank"), verbose,
-                   rows=DISAGREEING_TRACTS_SHOWN)
-    return table, rows
 
 
 # =============================================================================================
@@ -1395,21 +1270,28 @@ def fit_surface(fit_table: pd.DataFrame, test_table: pd.DataFrame, chosen: dict,
     return surface
 
 
-def landing_potential(surface: HistGradientBoostingRegressor, features_end: pd.DataFrame, flags: pd.DataFrame,
-                      test_table: pd.DataFrame, verbose: bool = VERBOSE) -> pd.DataFrame:
-    """The surface the generator will use: predicted new dwellings per 7 years from the state at the end of 2025.
+def landing_potential(surface: HistGradientBoostingRegressor, multipliers: pd.DataFrame, features_end: pd.DataFrame,
+                      flags: pd.DataFrame, groups_end: pd.DataFrame, test_table: pd.DataFrame,
+                      verbose: bool = VERBOSE) -> pd.DataFrame:
+    """The production surface from the state at the end of 2025: predicted new dwellings per 7 years, raw and with the
+    group correction (groups at the 2025 state); the population-and-housing layer recomputes the correction at the
+    start of every stage.
 
-    Input:  surface (from fit_surface), features_end (block_state_features for SURFACE_STATE_YEAR), flags (from
-            zone_flags), test_table (for the observed 2019-2025 dwellings).
+    Input:  surface and multipliers (from fit_production), features_end (block_state_features for SURFACE_STATE_YEAR),
+            flags (from zone_flags), groups_end (calibration_groups at the 2025 state, block order of features_end),
+            test_table (for the observed 2019-2025 dwellings).
     Output: DataFrame, one row per block, columns census_block, census_block_group, census_tract,
-            predicted_new_dwellings_per_7_years, undeveloped_acres_2025, undeveloped_share_2025, dwellings_2025,
-            new_dwellings_2019_2025, zone_core, zone_edge, zone_west_corridor, zone_group.
+            predicted_new_dwellings_per_7_years, corrected_new_dwellings_per_7_years, undeveloped_acres_2025,
+            undeveloped_share_2025, dwellings_2025, new_dwellings_2019_2025, zone_core, zone_edge, zone_west_corridor,
+            zone_group.
 
     Example:
-        >>> potential = landing_potential(surface, features_2025, flags, test_table, verbose=False)
+        >>> potential = landing_potential(surface, multipliers, features_2025, flags, groups_2025, test_table, verbose=False)
     """
     potential = features_end[["census_block", "census_block_group", "census_tract"]].copy()
-    potential["predicted_new_dwellings_per_7_years"] = surface.predict(features_end[FEATURES])
+    predicted = surface.predict(features_end[FEATURES])
+    potential["predicted_new_dwellings_per_7_years"] = predicted
+    potential["corrected_new_dwellings_per_7_years"] = apply_multipliers(predicted, groups_end, multipliers)
     potential["undeveloped_acres_2025"] = features_end["undeveloped_acres"].to_numpy()
     potential["undeveloped_share_2025"] = features_end["undeveloped_share"].to_numpy()
     potential["dwellings_2025"] = features_end["dwellings"].to_numpy()
@@ -1417,7 +1299,8 @@ def landing_potential(surface: HistGradientBoostingRegressor, features_end: pd.D
         columns={"new_dwellings": "new_dwellings_2019_2025"}), on="census_block").merge(flags, on="census_block")
     if verbose:
         print(f"predicted new dwellings per {SURFACE_HORIZON_YEARS} years, county: "
-              f"{potential['predicted_new_dwellings_per_7_years'].sum():,.0f} (2019-2025 observed "
+              f"{potential['predicted_new_dwellings_per_7_years'].sum():,.0f} raw, "
+              f"{potential['corrected_new_dwellings_per_7_years'].sum():,.0f} corrected (2019-2025 observed "
               f"{potential['new_dwellings_2019_2025'].sum():,})")
         show_table("landing potential", potential, verbose)
     return potential
@@ -1430,7 +1313,8 @@ def zones_summary(potential: pd.DataFrame, verbose: bool = VERBOSE) -> pd.DataFr
     Input:  potential (from landing_potential).
     Output: DataFrame, one row per zone and per zone group, columns grouping ("zone" or "overlap group"), zone, blocks,
             undeveloped_acres_2025, dwellings_2025, new_dwellings_2019_2025, share_of_new_dwellings_2019_2025,
-            predicted_new_dwellings_per_7_years, share_of_predicted.
+            predicted_new_dwellings_per_7_years, share_of_predicted, corrected_new_dwellings_per_7_years,
+            share_of_corrected.
 
     Example:
         >>> zones_summary(potential, verbose=False)
@@ -1438,7 +1322,7 @@ def zones_summary(potential: pd.DataFrame, verbose: bool = VERBOSE) -> pd.DataFr
     sums = {"blocks": ("census_block", "size"), "undeveloped_acres_2025": ("undeveloped_acres_2025", "sum"),
             "dwellings_2025": ("dwellings_2025", "sum"), "new_dwellings_2019_2025": ("new_dwellings_2019_2025", "sum"),
             "predicted_new_dwellings_per_7_years": ("predicted_new_dwellings_per_7_years", "sum"),
-            **({ROBUST_PREDICTION_COLUMN: (ROBUST_PREDICTION_COLUMN, "sum")} if ROBUST_PREDICTION_COLUMN in potential else {})}
+            "corrected_new_dwellings_per_7_years": ("corrected_new_dwellings_per_7_years", "sum")}
     per_zone = pd.concat([potential[potential[flag]].assign(zone=flag).groupby("zone").agg(**sums)
                           for flag in ["zone_core", "zone_edge", "zone_west_corridor"]]).reset_index()
     per_zone.insert(0, "grouping", "zone (any overlap)")
@@ -1449,44 +1333,337 @@ def zones_summary(potential: pd.DataFrame, verbose: bool = VERBOSE) -> pd.DataFr
     summary = pd.concat([per_zone, per_group, county], ignore_index=True)
     summary["share_of_new_dwellings_2019_2025"] = summary["new_dwellings_2019_2025"] / potential["new_dwellings_2019_2025"].sum()
     summary["share_of_predicted"] = summary["predicted_new_dwellings_per_7_years"] / potential["predicted_new_dwellings_per_7_years"].sum()
-    if ROBUST_PREDICTION_COLUMN in potential:
-        summary["share_of_predicted_developable_today_only"] = summary[ROBUST_PREDICTION_COLUMN] / potential[ROBUST_PREDICTION_COLUMN].sum()
+    summary["share_of_corrected"] = summary["corrected_new_dwellings_per_7_years"] / potential["corrected_new_dwellings_per_7_years"].sum()
     if verbose:
         print(summary.round(3).to_string(), "\n")
     return summary
 
 
 # =============================================================================================
+# The two models and their correction
+# =============================================================================================
+def calibration_groups(zones: pd.DataFrame, table: pd.DataFrame) -> pd.DataFrame:
+    """The four correction groups of every block at a state: the three zone flags (zone_flags with that state's
+    undeveloped share) and rebuilding (no undeveloped acres at that state).
+
+    Used for both models' correction and wherever it is applied (the 2010 and 2018 states here, the 2025 state and
+    every stage start in the population-and-housing layer).
+
+    Input:  zones (from zone_geometry), table (one row per block with census_block, undeveloped_acres and
+            undeveloped_share at the state, e.g. a period table or block_state_features).
+    Output: DataFrame, same rows and order as table, columns CALIBRATION_GROUPS (bool); e.g. a core block with land:
+            zone_core True, zone_west_corridor False, zone_edge False, rebuilding False.
+
+    Example:
+        >>> calibration_groups(zones, test_table).sum()          # blocks in each group at the end of 2018
+    """
+    flags = zone_flags(zones, table, verbose=False).set_index("census_block").loc[table["census_block"]]
+    groups = pd.DataFrame({group: flags[group].to_numpy(dtype=bool) for group in CALIBRATION_GROUPS
+                           if group != "rebuilding"}, index=table.index)
+    groups["rebuilding"] = table["undeveloped_acres"].to_numpy() <= 0
+    return groups[CALIBRATION_GROUPS]
+
+
+def group_shares(values: np.ndarray | pd.Series, groups: pd.DataFrame) -> pd.Series:
+    """Share of a quantity (new dwellings, observed or predicted) that falls in each group.
+
+    Input:  values (n non-negative numbers in the block order of groups), groups (n rows of bool columns).
+    Output: Series group -> share in [0, 1]; groups overlap, so the shares need not sum to 1 (e.g. zone_edge 0.443).
+
+    Example:
+        >>> group_shares(test_table["new_dwellings"], test_groups)["rebuilding"]     # about 0.06
+    """
+    numbers = np.asarray(values, dtype=float)
+    return pd.Series({group: numbers[groups[group].to_numpy(dtype=bool)].sum() / numbers.sum() for group in groups.columns})
+
+
+def rake_multipliers(predicted: np.ndarray, groups: pd.DataFrame, targets: pd.Series) -> pd.DataFrame:
+    """Multipliers that move a model's group shares onto target shares, the correction of a fixed bias: iterative
+    proportional fitting over binary groups.
+
+    Each round visits the groups in order; for group g it multiplies every block inside g by target / share and every
+    block outside by (1 - target) / (1 - share), so that g's share equals its target (the total stays the same); rounds
+    repeat until no group's share is further than RAKING_TOLERANCE from its target. A block's correction is the product
+    of its inside or outside multipliers over the groups (apply_multipliers).
+
+    Input:  predicted (n non-negative numbers, a model's expected new dwellings per block), groups (n rows, one bool
+            column per group), targets (Series group -> share strictly between 0 and 1, e.g. group_shares of the
+            observed dwellings).
+    Output: DataFrame, one row per group: group, multiplier_inside, multiplier_outside (products over all rounds), e.g.
+            zone_edge 0.75 / 1.30. Raises ValueError when a share or target is 0 or 1 or the fit does not converge.
+
+    Example:
+        >>> toy = pd.DataFrame({"a": [True, True, False, False], "b": [True, False, True, False]})
+        >>> rake_multipliers(np.ones(4), toy, pd.Series({"a": 0.6, "b": 0.3}))    # corrected shares .18 .42 .12 .28
+    """
+    weights = np.asarray(predicted, dtype=float).copy()
+    inside = {group: groups[group].to_numpy(dtype=bool) for group in groups.columns}
+    factors = {group: [1.0, 1.0] for group in groups.columns}
+    gap = np.inf
+    for _ in range(RAKING_MAX_ROUNDS):
+        for group, members in inside.items():
+            share, target = weights[members].sum() / weights.sum(), float(targets[group])
+            if not (0 < share < 1 and 0 < target < 1):
+                raise ValueError(f"group {group}: share {share} or target {target} is not strictly between 0 and 1")
+            step_inside, step_outside = target / share, (1 - target) / (1 - share)
+            weights[members] *= step_inside
+            weights[~members] *= step_outside
+            factors[group][0] *= step_inside
+            factors[group][1] *= step_outside
+        gap = max(abs(weights[members].sum() / weights.sum() - float(targets[group])) for group, members in inside.items())
+        if gap <= RAKING_TOLERANCE:
+            return pd.DataFrame([{"group": group, "multiplier_inside": inside_factor, "multiplier_outside": outside_factor}
+                                 for group, (inside_factor, outside_factor) in factors.items()])
+    raise ValueError(f"proportional fitting did not converge in {RAKING_MAX_ROUNDS} rounds (largest gap {gap:.2e})")
+
+
+def apply_multipliers(predicted: np.ndarray, groups: pd.DataFrame, multipliers: pd.DataFrame) -> np.ndarray:
+    """A model's predictions times its correction: per group, the inside multiplier where the block is in the group
+    and the outside multiplier where it is not.
+
+    Input:  predicted (n numbers), groups (n rows with every group named in multipliers), multipliers (from
+            rake_multipliers).
+    Output: ndarray of n corrected values (same units as predicted); e.g. a rebuilding core block is multiplied by the
+            inside factors of zone_core and rebuilding and the outside factors of the other two groups.
+
+    Example:
+        >>> apply_multipliers(np.ones(4), toy, rake_multipliers(np.ones(4), toy, pd.Series({"a": 0.6, "b": 0.3})))
+    """
+    corrected = np.asarray(predicted, dtype=float).copy()
+    for row in multipliers.itertuples(index=False):
+        corrected *= np.where(groups[row.group].to_numpy(dtype=bool), row.multiplier_inside, row.multiplier_outside)
+    return corrected
+
+
+def stock_known_by(stock: pd.DataFrame, state_year: int) -> pd.DataFrame:
+    """The stock as the hindcast may know it: dwelling units of every parcel dated up to state_year (or undated)
+    re-estimated from those parcels alone, so the living-area medians use no later record; later parcels unchanged.
+
+    The estimate is housing_stock.estimate_dwelling_units (median living area per unit of the parcels of the same
+    group with a plausible roll count); run on the full stock it gives the stored units exactly.
+
+    Input:  stock (from read_housing_stock, with NO_RES_UNT, actual_year_built, living_area_sqft), state_year (2018).
+    Output: copy of stock with dwelling_units replaced for the parcels known by state_year (int), e.g. a large
+            multi-family parcel built 2015 estimated from living area: 270 -> 291 units.
+
+    Example:
+        >>> stock_known_by(stock, 2018)["dwelling_units"].sum() - stock["dwelling_units"].sum()
+    """
+    known = ~(stock["dating_year"] > state_year).fillna(False).to_numpy(dtype=bool)
+    units = housing_stock.estimate_dwelling_units(stock.loc[known], verbose=False)["dwelling_units"]
+    result = stock.copy()
+    result.loc[known, "dwelling_units"] = units.fillna(0).astype(int).to_numpy()
+    return result
+
+
+def fit_hindcast(blocks: pd.DataFrame, stock: pd.DataFrame, geometry: pd.DataFrame, zones_2010: pd.DataFrame,
+                 verbose: bool = VERBOSE) -> dict:
+    """The hindcast model: tuned, fitted and corrected on 2011-2018 from a housing stock without any parcel dated after
+    2018, so no record of 2019-2025 enters it.
+
+    The stock is cut at the test period's start (parcels with a dating year after 2018 removed, earlier flags dropped),
+    its dwelling units are re-estimated from the parcels left (stock_known_by), and the replaced-building flag of the
+    2010 state is computed on it. The fit table (2010 state, outcome 2011-2018), the tract cross-validation of the
+    settings, both models (Poisson regression and boosted trees) and the correction multipliers (raked on the boosted
+    trees' in-sample predictions against the observed 2011-2018 shares of the four groups at the 2010 state, zones
+    from the 2010 urban area) all come from it. The 2019-2025 records are used only afterwards, to score the model.
+
+    Input:  blocks (from read_blocks), stock (full stock from read_housing_stock), geometry (from geometry_features),
+            zones_2010 (zone_geometry with URBAN_AREAS_2010_GPKG).
+    Output: dict with fit_table (one row per block), cv_scores and chosen (from tune_boosting), models
+            {METHOD_POISSON, METHOD_BOOSTING}, groups (four bool columns at the 2010 state), targets (observed
+            2011-2018 group shares), multipliers (from rake_multipliers), cut_parcels (parcels removed, int).
+
+    Example:
+        >>> hindcast = fit_hindcast(blocks, stock, geometry, zones_2010, verbose=False); hindcast["chosen"]
+    """
+    state_year = period_start_year(TEST_YEARS)
+    dated_later = (stock["dating_year"] > state_year).fillna(False).to_numpy(dtype=bool)
+    earlier_flags = [column for column in stock.columns if column.startswith("flagged_replaced_")]
+    cut = stock_known_by(stock.loc[~dated_later].drop(columns=earlier_flags).reset_index(drop=True), state_year)
+    cut_stock, _ = flag_redevelopment(blocks, cut, state_years=(period_start_year(FIT_YEARS),), verbose=False)
+    fit_table = period_table(blocks, cut_stock, geometry, FIT_YEARS, PERIOD_FIT, verbose=verbose)
+    cv_scores, chosen = tune_boosting(fit_table, verbose)
+    models = fit_models(fit_table, chosen, verbose)
+    groups = calibration_groups(zones_2010, fit_table)
+    targets = group_shares(fit_table["new_dwellings"], groups)
+    multipliers = rake_multipliers(models[METHOD_BOOSTING].predict(fit_table[FEATURES]), groups, targets)
+    if verbose:
+        print(f"hindcast: stock cut at {state_year}: {int(dated_later.sum()):,} parcels dated later removed; dwellings "
+              f"re-estimated from the rest: {stock.loc[~dated_later, 'dwelling_units'].sum():,} -> {cut['dwelling_units'].sum():,}; "
+              f"settings {chosen}")
+        print(multipliers.round(4).to_string(), "\n")
+    return {"fit_table": fit_table, "cv_scores": cv_scores, "chosen": chosen, "models": models, "groups": groups,
+            "targets": targets, "multipliers": multipliers, "cut_parcels": int(dated_later.sum())}
+
+
+def hindcast_shares(table: pd.DataFrame, hindcast: dict, groups: pd.DataFrame) -> pd.DataFrame:
+    """Every method's share for one period table under the hindcast model, the corrected surface included.
+
+    Input:  table (a period table), hindcast (from fit_hindcast), groups (calibration_groups of the table's state).
+    Output: DataFrame as method_shares plus share_boosting_corrected (each share column sums to 1).
+
+    Example:
+        >>> shares = hindcast_shares(test_table, hindcast, test_groups); shares.iloc[:, 1:].sum()   # 1.0 each
+    """
+    shares = method_shares(table, hindcast["models"])
+    shares[SHARE_COLUMN[METHOD_BOOSTING_CORRECTED]] = to_shares(apply_multipliers(
+        hindcast["models"][METHOD_BOOSTING].predict(table[FEATURES]), groups, hindcast["multipliers"]))
+    return shares
+
+
+def fit_production(blocks: pd.DataFrame, stock: pd.DataFrame, geometry: pd.DataFrame, test_table: pd.DataFrame,
+                   test_groups: pd.DataFrame, hindcast: dict, hindcast_test_table: pd.DataFrame,
+                   verbose: bool = VERBOSE) -> dict:
+    """The production model of the scenarios: the surface fitted on both periods (2010 and 2018 states of the full
+    stock) with the hindcast's settings, and its correction for forecasting forward in time.
+
+    The correction is raked on forward predictions, not on the surface's own in-sample predictions (a surface fitted on
+    2019-2025 reproduces that period almost exactly, so an in-sample correction would leave its lean when it forecasts
+    from 2025 untouched). The forward predictions are those of the same procedure as it stood at the end of 2018, the
+    hindcast surface (fitted on the records known by 2018), for 2019-2025 from the 2018 state; the multipliers move
+    their shares of the four groups (generator zones) onto the recorded 2019-2025 shares. The production surface times
+    these multipliers is what the population-and-housing layer uses from 2025 on.
+
+    Input:  blocks, stock (full stock with flags), geometry (as above), test_table (period table of 2019-2025, full
+            stock), test_groups (calibration_groups at the 2018 state, generator zones), hindcast (from fit_hindcast),
+            hindcast_test_table (the 2019-2025 table built from stock_known_by, the hindcast's view of 2018).
+    Output: dict with surface (fitted HistGradientBoostingRegressor, new dwellings per 7 years), multipliers (from
+            rake_multipliers), targets (recorded 2019-2025 group shares), forward (the hindcast surface's 2018-state
+            predictions the correction is raked on), fit_table (2010 state of the full stock).
+
+    Example:
+        >>> production = fit_production(blocks, stock, geometry, test_table, test_groups, hindcast, hindcast_test, verbose=False)
+    """
+    fit_table = period_table(blocks, stock, geometry, FIT_YEARS, PERIOD_FIT, verbose=False)
+    surface = fit_surface(fit_table, test_table, hindcast["chosen"], verbose)
+    targets = group_shares(test_table["new_dwellings"], test_groups)
+    forward = hindcast["models"][METHOD_BOOSTING].predict(hindcast_test_table[FEATURES])
+    multipliers = rake_multipliers(forward, test_groups, targets)
+    if verbose:
+        print(f"production surface, correction raked on the 2018-state forward predictions:\n{multipliers.round(4).to_string()}\n")
+    return {"surface": surface, "multipliers": multipliers, "targets": targets, "forward": forward, "fit_table": fit_table}
+
+
+def calibration_table(model_label: str, period_label: str, predicted: np.ndarray, groups: pd.DataFrame,
+                      targets: pd.Series, multipliers: pd.DataFrame) -> pd.DataFrame:
+    """landing_calibration.csv rows of one model and period: per group the target share, the model's raw and corrected
+    shares and the multipliers.
+
+    Input:  model_label ("hindcast" / "production"), period_label (PERIOD_FIT or PERIOD_TEST), predicted (n block
+            predictions of that period's start state), groups (calibration_groups of that state), targets (Series of
+            observed group shares of that period), multipliers (the model's correction).
+    Output: DataFrame, one row per group: model, period, group, multiplier_inside, multiplier_outside, blocks_in_group,
+            target_share, raw_share, corrected_share.
+
+    Example:
+        >>> calibration_table("production", PERIOD_TEST, raw, test_groups, targets, multipliers)
+    """
+    table = multipliers.copy()
+    table.insert(0, "model", model_label)
+    table.insert(1, "period", period_label)
+    table["blocks_in_group"] = groups.sum().reindex(table["group"]).to_numpy()
+    table["target_share"] = targets.reindex(table["group"]).to_numpy()
+    table["raw_share"] = group_shares(predicted, groups).reindex(table["group"]).to_numpy()
+    table["corrected_share"] = group_shares(apply_multipliers(predicted, groups, multipliers), groups).reindex(table["group"]).to_numpy()
+    return table
+
+
+def explain_production_model(surface: HistGradientBoostingRegressor, features_end: pd.DataFrame,
+                             verbose: bool = VERBOSE) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """SHAP values of the production surface at the 2025 state: how much each feature moves each block's prediction.
+
+    shap.TreeExplainer on the boosted trees, whose raw output is the log of the expected new dwellings (Poisson loss),
+    so for every block the base value plus the sum of its SHAP values equals the log of its prediction (exact
+    additivity of TreeSHAP). The correction multipliers act outside the trees and are not part of the decomposition.
+
+    Input:  surface (the production HistGradientBoostingRegressor), features_end (block_state_features at the 2025 state,
+            one row per block with census_block, census_tract and FEATURES).
+    Output: (summary, per_block). summary: one row per feature, columns feature, mean_abs_shap, mean_shap, rank (1 =
+            largest mean absolute value), e.g. undeveloped_acres 0.9; per_block: one row per block, columns
+            census_block, census_tract, the FEATURES values, model_log_output (log of the prediction), base_value (the
+            same on every row) and shap_<feature> for every feature.
+
+    Example:
+        >>> summary, per_block = explain_production_model(production["surface"], features_2025, verbose=False)
+    """
+    features = features_end[FEATURES]
+    explainer = shap.TreeExplainer(surface)
+    values = np.asarray(explainer.shap_values(features), dtype=float)
+    base = float(np.ravel(explainer.expected_value)[0])
+    per_block = features_end[["census_block", "census_tract"] + FEATURES].reset_index(drop=True).copy()
+    per_block["model_log_output"] = np.log(surface.predict(features))
+    per_block["base_value"] = base
+    per_block[[f"shap_{feature}" for feature in FEATURES]] = values
+    summary = pd.DataFrame({"feature": FEATURES, "mean_abs_shap": np.abs(values).mean(axis=0), "mean_shap": values.mean(axis=0)})
+    summary = summary.sort_values("mean_abs_shap", ascending=False, ignore_index=True)
+    summary["rank"] = np.arange(1, len(summary) + 1)
+    if verbose:
+        residual = np.abs(base + values.sum(axis=1) - per_block["model_log_output"].to_numpy()).max()
+        print(f"SHAP of the production surface at the {SURFACE_STATE_YEAR} state: base {base:.4f}, largest additivity "
+              f"residual {residual:.2e}")
+        print(summary.round(4).to_string(), "\n")
+    return summary, per_block
+
+
+def load_landing_model(which: str) -> dict:
+    """The saved hindcast or production model with its correction, as the later layers read it.
+
+    Input:  which ("hindcast" or "production").
+    Output: dict with model (fitted HistGradientBoostingRegressor), multipliers (DataFrame from rake_multipliers),
+            settings (dict), features (list of the FEATURES columns the model expects, in order).
+
+    Example:
+        >>> production = load_landing_model("production"); production["multipliers"]
+    """
+    return joblib.load({"hindcast": HINDCAST_MODEL_FILE, "production": PRODUCTION_MODEL_FILE}[which])
+
+
+# =============================================================================================
 # Outputs
 # =============================================================================================
 FILE_ROW_MEANING = {                          # [DESIGN] what one row of each output is
-    "blocks": "one 2020 block in one period (fit 2011-2018, test 2019-2025): start-of-period features (main land rule), "
-              "outcome and every method's share (model shares in the fit period are in-sample)",
-    "validation": "one method, unit level, metric and land rule of test V1 (or one comparison with its tract-bootstrap "
-                  "interval), plus the replaced-building flag, the superseded-rule note and supporting piece A",
-    "settings": "one setting of the boosting grid in one round with its tract cross-validation scores on 2011-2018; "
-                "`chosen` marks the setting used",
-    "importance": "one feature of the learned surface with its permutation importance on 2019-2025",
-    "potential": "one 2020 block: predicted new dwellings per 7 years from the state at the end of 2025 (main land rule; "
-                 "the developable_today_only column is the robustness variant), land and zone flags",
-    "residents": "one 2020 tract: residents 2010 and 2020, dwellings built 2010-2019 x persons per dwelling",
+    "blocks": "one 2020 block in one period of the hindcast: start-of-period features, outcome, both sets of correction "
+              "groups and every method's share (fit 2011-2018 from the stock cut at 2018, shares in-sample; test "
+              "2019-2025 with the 2018 state as known by 2018 and the full 2019-2025 outcome)",
+    "validation": "one method, unit level and metric of the hindcast on 2019-2025 (or one paired comparison with its "
+                  "tract-bootstrap interval), plus the replaced-building flag",
+    "settings": "one setting of the boosting grid in one round with its tract cross-validation scores on 2011-2018 (stock "
+                "without parcels dated after 2018); `chosen` marks the setting used by both models",
+    "calibration": "one model (hindcast or production) and one correction group: target share, raw and corrected share "
+                   "(production: of the forward predictions from the 2018 state), multipliers inside and outside",
+    "potential": "one 2020 block: production model's new dwellings per 7 years from the state at the end of 2025, raw and "
+                 "corrected, land and zone flags",
+    "shap_summary": "one feature of the production model: mean absolute and mean SHAP value over the blocks at the 2025 state "
+                    "(log scale of the model's prediction), with its rank",
+    "shap_blocks": "one 2020 block at the 2025 state: the production model's features, its log prediction, the SHAP base "
+                   "value and one SHAP value per feature (base + sum of SHAP values = log prediction)",
     "zones": "one zone (any overlap), one overlap group of zones, or the county",
     "block_zones": "one 2020 block: tract, the three zone flags, inside the 2026 Gainesville city limits, representative "
                    "point (longitude, latitude)",
     "files": "one output file of the landing, scenario-table and population-housing scripts"}
 
 
-def blocks_output(tables: dict[str, pd.DataFrame], shares: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """landing_blocks.parquet: both period tables with every method's share.
+def blocks_output(tables: dict[str, pd.DataFrame], shares: dict[str, pd.DataFrame], hindcast_groups: dict[str, pd.DataFrame],
+                  generator_groups: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """landing_blocks.parquet: the hindcast's two period tables with every method's share and both sets of correction
+    groups (the hindcast's, zones from the 2010 urban area, and the generator's, zones from the 2020 urban area).
 
-    Input:  tables {PERIOD_FIT: fit_table, PERIOD_TEST: test_table}, shares {same keys: method_shares output}.
-    Output: DataFrame, one row per block and period (2 x 5,897).
+    Input:  tables {PERIOD_FIT: fit_table, PERIOD_TEST: hindcast test table}, shares {same keys: hindcast_shares},
+            hindcast_groups and generator_groups {same keys: calibration_groups of each table, same row order}.
+    Output: DataFrame, one row per block and period (2 x 5,897), group columns hindcast_group_<group> and group_<group>.
 
     Example:
-        >>> blocks_output({PERIOD_FIT: fit_table, PERIOD_TEST: test_table}, {PERIOD_FIT: fit_shares, PERIOD_TEST: test_shares})
+        >>> blocks_output(tables, shares, hindcast_groups, generator_groups).groupby("period")["share_boosting_corrected"].sum()
     """
-    return pd.concat([tables[label].merge(shares[label], on="census_block") for label in [PERIOD_FIT, PERIOD_TEST]],
-                     ignore_index=True)
+    frames = []
+    for label in [PERIOD_FIT, PERIOD_TEST]:
+        frame = tables[label].merge(shares[label], on="census_block", validate="one_to_one")
+        assert (frame["census_block"].to_numpy() == tables[label]["census_block"].to_numpy()).all()
+        frame[[f"hindcast_group_{group}" for group in CALIBRATION_GROUPS]] = hindcast_groups[label][CALIBRATION_GROUPS].to_numpy()
+        frame[[f"group_{group}" for group in CALIBRATION_GROUPS]] = generator_groups[label][CALIBRATION_GROUPS].to_numpy()
+        frames.append(frame)
+    return pd.concat(frames, ignore_index=True)
 
 
 def settings_output(cv_scores: pd.DataFrame) -> pd.DataFrame:
@@ -1501,7 +1678,8 @@ def settings_output(cv_scores: pd.DataFrame) -> pd.DataFrame:
     """
     return cv_scores.assign(loss="poisson", early_stopping=False, cv_folds=CV_FOLDS, cv_groups="census tract",
                             cv_period=PERIOD_FIT, selection_metric=f"pooled out-of-fold allocation error, {CV_SELECTION_LEVEL}",
-                            land_rule=LAND_RULE_MAIN, seed=RANDOM_SEED, poisson_regression_alpha=POISSON_ALPHA)
+                            land_rule=LAND_RULE_MAIN, fit_stock="parcels dated after 2018 removed", seed=RANDOM_SEED,
+                            poisson_regression_alpha=POISSON_ALPHA)
 
 
 def block_zones_table(blocks: gpd.GeoDataFrame, flags: pd.DataFrame, verbose: bool = VERBOSE) -> pd.DataFrame:
@@ -1560,7 +1738,7 @@ def write_outputs(outputs: dict[str, pd.DataFrame], verbose: bool = VERBOSE) -> 
     Example:
         >>> write_outputs({"blocks": blocks_table, ...})
     """
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    V4_DIR.mkdir(parents=True, exist_ok=True)
     rows = []
     for name, table in outputs.items():
         path = OUTPUT_FILES[name]
@@ -1598,51 +1776,80 @@ def run_self_checks() -> None:
     sums = neighbourhood_sums(pd.DataFrame({"centroid_x": [0.0], "centroid_y": [0.0]}), points,
                               pd.DataFrame({"w": [1, 2, 4]}), 1000)
     assert sums["w"].iloc[0] == 3
+    toy_groups = pd.DataFrame({"a": [True, True, False, False], "b": [True, False, True, False]})
+    toy_multipliers = rake_multipliers(np.ones(4), toy_groups, pd.Series({"a": 0.6, "b": 0.3}))
+    assert np.allclose(to_shares(apply_multipliers(np.ones(4), toy_groups, toy_multipliers)), [0.18, 0.42, 0.12, 0.28])
 
 
 def run_all(verbose: bool = VERBOSE) -> dict:
-    """Run every step in order and write all outputs (the notebook calls the same functions one by one).
+    """Fit, score, correct and save both landing models and write every output (into V4_DIR).
 
     Input:  verbose (bool).
-    Output: dict of the intermediate tables and fitted models, keys as the variable names below.
+    Output: dict of the output tables and the two model dicts (hindcast, production).
 
     Example:
-        >>> results = run_all(verbose=False); results["validation"].head()
+        >>> results = run_all(verbose=False); results["calibration"]
     """
     assert housing_stock_is_final(), "waiting for the housing stock (no dwelling_kind column yet)"
+    run_self_checks()
     blocks = read_blocks(verbose)
     edges = read_drive_edges(verbose)
     geometry = geometry_features(blocks, edges, verbose)
-    zones = zone_geometry(blocks, edges, verbose)
-    stock = read_housing_stock(blocks, verbose)
-    stock, redevelopment_rows = flag_redevelopment(blocks, stock, verbose)
-    fit_table = period_table(blocks, stock, geometry, FIT_YEARS, PERIOD_FIT, verbose=verbose)
-    test_table = period_table(blocks, stock, geometry, TEST_YEARS, PERIOD_TEST, verbose=verbose)
+    zones = zone_geometry(blocks, edges, verbose=verbose)
+    zones_2010 = zone_geometry(blocks, edges, URBAN_AREAS_2010_GPKG, verbose=verbose)
+    stock, redevelopment_rows = flag_redevelopment(blocks, read_housing_stock(blocks, verbose), verbose=verbose)
+    hindcast = fit_hindcast(blocks, stock, geometry, zones_2010, verbose)
+    state_2018 = period_start_year(TEST_YEARS)
+    earlier_flags = [column for column in stock.columns if column.startswith("flagged_replaced_")]
+    hindcast_stock, _ = flag_redevelopment(blocks, stock_known_by(stock.drop(columns=earlier_flags), state_2018),
+                                           state_years=(state_2018,), verbose=False)
+    hindcast_test = period_table(blocks, hindcast_stock, geometry, TEST_YEARS, PERIOD_TEST, verbose=verbose)
+    hindcast_groups = {PERIOD_FIT: hindcast["groups"], PERIOD_TEST: calibration_groups(zones_2010, hindcast_test)}
+    shares = {PERIOD_FIT: hindcast_shares(hindcast["fit_table"], hindcast, hindcast_groups[PERIOD_FIT]),
+              PERIOD_TEST: hindcast_shares(hindcast_test, hindcast, hindcast_groups[PERIOD_TEST])}
+    validation = pd.DataFrame(score_hindcast(hindcast_test, shares[PERIOD_TEST])
+                              + compare_methods(hindcast_test, shares[PERIOD_TEST], verbose=verbose) + redevelopment_rows)
+    test_table = period_table(blocks, stock, geometry, TEST_YEARS, PERIOD_TEST, verbose=False)
+    test_groups = calibration_groups(zones, test_table)
+    generator_groups = {PERIOD_FIT: calibration_groups(zones, hindcast["fit_table"]), PERIOD_TEST: test_groups}
+    production = fit_production(blocks, stock, geometry, test_table, test_groups, hindcast, hindcast_test, verbose)
     features_end = block_state_features(blocks, stock, geometry, SURFACE_STATE_YEAR, verbose=verbose)
     flags = zone_flags(zones, features_end, verbose)
-    cv_scores, chosen = tune_boosting(fit_table, verbose)
-    models = fit_models(fit_table, chosen, verbose)
-    shares = {PERIOD_FIT: method_shares(fit_table, models), PERIOD_TEST: method_shares(test_table, models)}
-    permits = permit_counts(blocks, verbose)
-    robust = rerun_under_land_rule(blocks, stock, geometry, chosen, LAND_RULE_ROBUST, verbose=verbose)
-    no_later = rerun_under_land_rule(blocks, stock, geometry, chosen, LAND_RULE_NO_LATER, verbose=verbose)
-    plain = rerun_under_land_rule(blocks, stock, geometry, chosen, LAND_RULE_PLAIN, with_comparisons=False, verbose=verbose)
-    residents, resident_rows = dwellings_vs_residents(blocks, stock, verbose)
-    validation = pd.DataFrame(score_hindcast(test_table, shares[PERIOD_TEST])
-                              + compare_methods(test_table, shares[PERIOD_TEST], verbose=verbose)
-                              + permit_cross_check(test_table, shares[PERIOD_TEST], permits)
-                              + redevelopment_rows + robust["rows"] + no_later["rows"] + superseded_rule_note(plain)
-                              + reconstruction_note() + resident_rows)
-    importance = permutation_importances(models[METHOD_BOOSTING], test_table, verbose)
-    surface = fit_surface(fit_table, test_table, chosen, verbose)
-    potential = landing_potential(surface, features_end, flags, test_table, verbose)
-    potential = add_robust_prediction(potential, robust, blocks, stock, geometry, chosen, verbose)
-    outputs = {"blocks": blocks_output({PERIOD_FIT: fit_table, PERIOD_TEST: test_table}, shares),
-               "validation": validation, "settings": settings_output(cv_scores), "importance": importance,
-               "potential": potential, "residents": residents, "zones": zones_summary(potential, verbose),
+    potential = landing_potential(production["surface"], production["multipliers"], features_end, flags,
+                                  calibration_groups(zones, features_end), test_table, verbose)
+    shap_summary, shap_blocks = explain_production_model(production["surface"], features_end, verbose)
+    hindcast_surface = hindcast["models"][METHOD_BOOSTING]
+    calibration = pd.concat([
+        calibration_table("hindcast", PERIOD_FIT, hindcast_surface.predict(hindcast["fit_table"][FEATURES]),
+                          hindcast["groups"], hindcast["targets"], hindcast["multipliers"]),
+        calibration_table("hindcast", PERIOD_TEST, hindcast_surface.predict(hindcast_test[FEATURES]),
+                          hindcast_groups[PERIOD_TEST],
+                          group_shares(hindcast_test["new_dwellings"], hindcast_groups[PERIOD_TEST]), hindcast["multipliers"]),
+        calibration_table("production", PERIOD_TEST, production["forward"], test_groups, production["targets"],
+                          production["multipliers"])], ignore_index=True)
+    if verbose:
+        print(calibration.round(4).to_string(), "\n")
+    V4_DIR.mkdir(parents=True, exist_ok=True)
+    for path, model, multipliers in [(HINDCAST_MODEL_FILE, hindcast_surface, hindcast["multipliers"]),
+                                     (PRODUCTION_MODEL_FILE, production["surface"], production["multipliers"])]:
+        joblib.dump({"model": model, "multipliers": multipliers, "settings": hindcast["chosen"], "features": FEATURES}, path)
+    outputs = {"blocks": blocks_output({PERIOD_FIT: hindcast["fit_table"], PERIOD_TEST: hindcast_test}, shares,
+                                       hindcast_groups, generator_groups),
+               "validation": validation, "settings": settings_output(hindcast["cv_scores"]), "calibration": calibration,
+               "potential": potential, "shap_summary": shap_summary, "shap_blocks": shap_blocks,
+               "zones": zones_summary(potential, verbose),
                "block_zones": block_zones_table(blocks, flags, verbose)}
     files = write_outputs(outputs, verbose)
-    return {**outputs, "files": files, "chosen": chosen, "models": models, "surface": surface}
+    files = update_files_table([{"file": HINDCAST_MODEL_FILE.name, "rows": 1, "columns": "model, multipliers, settings, features",
+                                 "one_row_is": "the hindcast model (joblib): boosted trees fitted on 2011-2018 and its correction"},
+                                {"file": PRODUCTION_MODEL_FILE.name, "rows": 1, "columns": "model, multipliers, settings, features",
+                                 "one_row_is": "the production model (joblib): boosted trees fitted on both periods and its correction"}],
+                               verbose)
+    written = [OUTPUT_FILES[name] for name in outputs] + [HINDCAST_MODEL_FILE, PRODUCTION_MODEL_FILE, OUTPUT_FILES["files"]]
+    update_provenance("landing", {"outputs": {path.name: file_sha256(path) for path in written},
+                                  "chosen_settings": hindcast["chosen"], "random_seed": RANDOM_SEED,
+                                  "hindcast_cut_parcels": hindcast["cut_parcels"]}, verbose)
+    return {**outputs, "files": files, "hindcast": hindcast, "production": production}
 
 
 if __name__ == "__main__":

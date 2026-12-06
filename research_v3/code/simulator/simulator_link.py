@@ -1,7 +1,7 @@
 """Link synthetic calls to the calibrated dispatch simulator, and test what the simulator predicts when a unit is busy or
 a station is added.
 
-Run from research_v3/code with: python -m scenarios.simulator_link
+Run from research_v3/code with: python -m simulator.simulator_link
 
 Three parts share the calibrated simulator (the world fitted with the settings of simulator.run_calibration.fit_inputs,
 the scenario of the departments' rules from build_generated_scenario, replayed under the closest-unit rule):
@@ -15,7 +15,8 @@ the scenario of the departments' rules from build_generated_scenario, replayed u
 2. Test V5a: when the closest suppression unit is busy, does the replay reproduce the extra delay the record shows?
 3. Test V5b: GFR Station 9. The city's open record of GFR responses (2011 to 2023) before and after the station,
    against the replay of fiscal year 2025 with and without the units based at Station 9.
-Outputs go to research_v3/data/scenarios/ (see OUTPUT_FILES). Nothing in the simulator package is changed.
+Outputs go to research_v3/data/scenarios_v4/simulator_link/ (see OUTPUT_DIR, OUTPUT_FILES). Nothing else in the simulator
+package is changed.
 """
 import functools
 import zlib
@@ -34,7 +35,7 @@ from simulator.environment import (AMBULANCE_POOLS, CITY_LIMITS_GPKG, DATA_DIR, 
 # Constants
 # ----------------------------------------------------------------------------------------------------------------------
 # --- Locations
-OUTPUT_DIR = DATA_DIR / "scenarios"                                                     # [DESIGN] every table of this module
+OUTPUT_DIR = DATA_DIR / "scenarios_v4" / "simulator_link"                                                     # [DESIGN] every table of this module
 CITY_RESPONSES_PARQUET = PROJECT_ROOT / "data" / "raw" / "growth" / "gainesville_fire_rescue_responses.parquet"  # [SOURCE] city open data s7de-wj39: one row per GFR incident, one unit, Oct 2011 - Apr 2023
 GFR_STATIONS_GPKG = PROJECT_ROOT / "data" / "raw" / "gnv_alachua" / "gfr_stations_2022.gpkg"  # [SOURCE] GFR station layer 2022; Station 9 at 4213 SW 30th Ave
 

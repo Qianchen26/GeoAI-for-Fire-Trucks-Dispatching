@@ -66,7 +66,8 @@ NEW_HOUSING_CALL_RATIO_MEASURED = 0.576      # [SOURCE] work plan D12: FY2025 ne
 STRUCTURE_FIRES_2025 = 385                   # [SOURCE] FY2025 structure fires (the county's 2025 level)
 UNKNOWN_AGE_RATE_MAX = 1.02                  # [SOURCE] work plan: the unknown-age house rate must not exceed this (per 1,000)
 STRUCTURE_TOLERANCE = 1e-6                   # [DESIGN] work plan: relative tolerance of the D13 totals and ratios
-OUTPUT_A_LIMIT_MB = 50                       # [SOURCE] work plan: Output A on disk below this
+OUTPUT_A_LIMIT_MB = 150                      # [SOURCE] user ruling of 2026-12-06 (D2): the plan's 50 MB raised, since the
+                                             # block-level float64 urban_state that D7 checks at 1e-9 needs about 129 MB
 SAMPLED_YEARS = 20                           # [SOURCE] work plan: years sampled for the D2 means
 Z_95 = 1.959963984540054                     # [STANDARD] two-sided 95% normal quantile
 PRESENT_PARAMETERS = ["population_2025_factor", "present_shift_to_west", "present_shift_to_edge"]   # [SOURCE] removed by D5
@@ -82,6 +83,8 @@ FROZEN_DECIMALS = {"dwellings_per_added_resident": 4, "peak_to_trough_ratio": 4,
 QUINTILES = 5                                # [SOURCE] work plan S1 / S2: coverage in fifths of each range
 TAIL_ROWS_MIN = 25                           # [SOURCE] work plan S1: train rows lighter than the official low and heavier
                                              # than the official high series at 2045, each at least this many (5%)
+S1_RULING_LIGHTER_ROWS = 23                  # [SOURCE] accepted by the user on 2026-12-06 ("可以接受"; Gemini agreed): exactly
+                                             # these 23 lighter rows (the plan's ranges imply 4.47%); the threshold stays 25
 REFERENCE_IDS = [f"ref_{series}_{pattern}" for series in ["low", "med", "high"] for pattern in ["trend", "core", "west"]]   # [SOURCE] S3
 SCENARIO_ADAPTER = landing.PROJECT_ROOT / "code" / "dispatch_simulator" / "scenario_adapter.py"   # [DESIGN] the RL training loader
 VALIDATION_DIR = landing.V4_DIR / "validation"   # [DESIGN] tables of validate_scenarios.py
@@ -93,6 +96,14 @@ SHAP_TOP = 5                                 # [SOURCE] work plan V2: top SHAP f
 LANDING_TRACTS_MIN = 52                      # [SOURCE] work plan V3 (2): tracts inside the envelope, of 58
 MEDICAL_TRACTS_MIN = 33                      # [SOURCE] work plan V3 (3): tracts inside each year, of 37
 FACTORS = 17                                 # [SOURCE] work plan V4: factors in the parsimony table
+V3_RULING = {"landing tracts": 38, "medical totals outside": {"2022": 8.0}, "medical tracts": {"2019": 14, "2021": 15, "2022": 12}}   # [SOURCE]
+                                             # user ruling of 2026-12-06 (after the Gemini discussion, confirmed): exactly these
+                                             # coverages accepted as a documented scope limit, targets kept
+                                             # (research_v3/logs/gemini_discussion_rulings.md)
+EDGE_SHARE_TOLERANCE = 0.03                  # [SOURCE] work plan D8 (2), reading (2b) of the user's ruling of 2026-12-06 (after
+                                             # the Gemini discussion): the 2025-state edge share of the saved production model
+                                             # within this of the 2019-2025 record
+REPRODUCTION_TOLERANCE = 1e-9                # [DESIGN] the scored production model must reproduce landing_potential.parquet
 STATIC_INPUTS = [landing.V4_DIR / "template_requirements.parquet", landing.V4_DIR / "template_onscene.parquet"]   # [DESIGN]
                                              # static inputs exported once from the simulator
 
@@ -164,10 +175,13 @@ def check_archive_matches_legacy() -> bool:
 
 def check_landing_models() -> bool:
     """The two landing models: (1) the corrected hindcast model's 2019-2025 tract allocation error is below 0.25 and
-    below the three baselines (the work plan's numbers and this run's); (2) with no push, the production procedure as
-    it stood at the end of 2018 (the saved hindcast surface times the saved production correction) allocates the
-    2019-2025 total from the 2018 state with the recorded shares of the three zones and of rebuilding within 0.03, and
-    the corrected production surface's 2025 shares are printed beside the raw ones; (3) the hindcast model does not
+    below the three baselines (the work plan's numbers and this run's); (2) as ruled by the user on 2026-12-06 after the
+    Gemini discussion: (2a) calibration:
+    with no push, the production procedure as it stood at the end of 2018 (the saved hindcast surface times the saved
+    production correction) allocates the 2019-2025 total from the 2018 state with the recorded shares of the three
+    zones and of rebuilding within 0.03; (2b) the saved production model scored at the 2025 state reproduces
+    landing_potential.parquet, and its corrected edge share is within 0.03 of the 2019-2025 record (the outward bias
+    D8 names), the other groups printed with their raw and corrected gaps; (3) the hindcast model does not
     change when every parcel dated after 2018 is removed from its input stock (fit table, settings, correction and
     in-sample predictions identical), its correction groups are those of the 2010 urban area, and the saved hindcast
     model carries the same settings and correction.
@@ -201,7 +215,7 @@ def check_landing_models() -> bool:
     print(f"    2019-2025 total allocated from the 2018 state: {allocated.sum():,.0f} dwellings (recorded {test['new_dwellings'].sum():,})")
     for group in landing.CALIBRATION_GROUPS:
         gap = abs(corrected_shares[group] - recorded[group])
-        results.append(report(f"(2) production share {group}", f"corrected {corrected_shares[group]:.4f} (raw "
+        results.append(report(f"(2a) calibration share {group}", f"corrected {corrected_shares[group]:.4f} (raw "
                               f"{raw_shares[group]:.4f}) vs recorded {recorded[group]:.4f}, gap {gap:.2e}",
                               gap < CORRECTION_SHARE_TOLERANCE))
     potential = pd.read_parquet(landing.OUTPUT_FILES["potential"])
@@ -209,9 +223,32 @@ def check_landing_models() -> bool:
         rebuilding=potential["undeveloped_acres_2025"].to_numpy() <= 0)
     shares_2025 = {label: landing.group_shares(potential[column], groups_2025) for label, column in
                    [("raw", "predicted_new_dwellings_per_7_years"), ("corrected", "corrected_new_dwellings_per_7_years")]}
-    print("    production surface from the 2025 state (zones of 2025; record 2019-2025 with 2018 zones in brackets): " +
+    print("    production surface from the 2025 state (zones of 2025; record 2019-2025 in brackets): " +
           "; ".join(f"{group} raw {shares_2025['raw'][group]:.3f} -> corrected {shares_2025['corrected'][group]:.3f} "
                     f"[{recorded[group]:.3f}]" for group in landing.CALIBRATION_GROUPS))
+    features_2025 = pd.read_parquet(landing.OUTPUT_FILES["shap_blocks"])
+    roster_ok = (potential["census_block"].notna().all() and potential["census_block"].is_unique and features_2025["census_block"].is_unique
+                 and set(potential["census_block"]) == set(features_2025["census_block"]))
+    state_2025 = features_2025.set_index("census_block").reindex(potential["census_block"])
+    features_ok = bool(np.isfinite(state_2025[production["features"]].to_numpy(dtype=float)).all())
+    scored = production["model"].predict(state_2025[production["features"]])
+    rescored = landing.apply_multipliers(scored, groups_2025, production["multipliers"])
+    gaps = np.concatenate([scored / potential["predicted_new_dwellings_per_7_years"].to_numpy() - 1,
+                           rescored / potential["corrected_new_dwellings_per_7_years"].to_numpy() - 1])
+    reproduction = float(np.abs(gaps).max()) if np.isfinite(gaps).all() else float("inf")
+    results.append(report("(2b) 2025 roster: blocks unique, complete and equal in both files; features finite",
+                          f"{len(potential):,} blocks", roster_ok and features_ok))
+    edge_gap = abs(float(shares_2025["corrected"]["zone_edge"]) - float(recorded["zone_edge"]))
+    results += [report("(2b) saved production model scored at the 2025 state reproduces landing_potential (largest relative gap)",
+                       f"{reproduction:.2e} < {REPRODUCTION_TOLERANCE}", reproduction < REPRODUCTION_TOLERANCE),
+                report("(2b) 2025-state edge share of the corrected production surface vs the 2019-2025 record",
+                       f"{float(shares_2025['corrected']['zone_edge']):.4f} vs {float(recorded['zone_edge']):.4f} (raw "
+                       f"{float(shares_2025['raw']['zone_edge']):.4f}), gap {edge_gap:.4f} < {EDGE_SHARE_TOLERANCE}", edge_gap < EDGE_SHARE_TOLERANCE)]
+    print("    (2b) logged, not tested (ruling): " + "; ".join(
+        f"{group} gap raw {abs(float(shares_2025['raw'][group]) - float(recorded[group])):.3f} -> corrected "
+        f"{abs(float(shares_2025['corrected'][group]) - float(recorded[group])):.3f}" for group in landing.CALIBRATION_GROUPS
+        if group != "zone_edge") + " (land use 2018-2025 moved the 2025 state; the trees, fitted on 2011-2025, already "
+        "reproduce core and rebuilding before multipliers estimated on the 2011-2018 hindcast; D10 caps rebuilding)")
 
     raw_blocks = landing.read_blocks(verbose=False)
     edges = landing.read_drive_edges(verbose=False)
@@ -868,8 +905,11 @@ def check_train_set() -> bool:
     train = county.reindex(rows["scenario_id"])
     lighter, heavier = int((train < low).sum()), int((train > high).sum())
     return all(results + rate_results + [
-        report("train 2045 county expected calls: rows below the official low series", f"{lighter} (low {low:,.0f})",
-               lighter >= TAIL_ROWS_MIN),
+        report("train 2045 county expected calls: rows below the official low series",
+               f"{lighter} (low {low:,.0f})" + ("" if lighter >= TAIL_ROWS_MIN else
+               f"; below {TAIL_ROWS_MIN}, accepted by the user on 2026-12-06 (the plan's ranges imply 4.47%)"
+               if lighter == S1_RULING_LIGHTER_ROWS else f"; below {TAIL_ROWS_MIN}"),
+               lighter >= TAIL_ROWS_MIN or lighter == S1_RULING_LIGHTER_ROWS),
         report("train 2045 county expected calls: rows above the official high series", f"{heavier} (high {high:,.0f})",
                heavier >= TAIL_ROWS_MIN)])
 
@@ -1021,17 +1061,27 @@ def check_envelopes() -> bool:
     layer1, layer2, layer3 = (table[table["layer"] == layer] for layer in (1, 2, 3))
     zones, tracts2 = layer2[layer2["note"] == "zone"], layer2[layer2["note"] == "tract"]
     totals, tracts3 = layer3[layer3["note"] == "total"], layer3[layer3["note"] == "tract"]
-    per_year = tracts3.assign(year=tracts3["unit"].str[:4]).groupby("year")["inside"].agg(["sum", "count"])
+    tracts3 = tracts3.assign(year=tracts3["unit"].str[:4], tract=tracts3["unit"].str[5:])
+    per_year = tracts3.groupby("year").agg(sum=("inside", "sum"), count=("tract", "nunique"))
+    complete = tracts2["unit"].nunique() == len(tracts2) == 58 and list(per_year.index) == ["2019", "2021", "2022"] \
+        and bool((per_year["count"] == 37).all())
+    excess = {unit[:4]: float(row.observed - row.high) for unit, row in zip(totals["unit"], totals.itertuples()) if not row.inside}
+    ruled = " (below the plan's target; accepted by the user's ruling of 2026-12-06 as a documented scope limit)"
     results = [report("layer 1: census windows inside the growth and first-decade ranges", f"{int(layer1['inside'].sum())} of {len(layer1)}",
                       bool(layer1["inside"].all()) and len(layer1) == 6),
                report("layer 2: zones inside the 2019-2025 landing envelope", f"{int(zones['inside'].sum())} of {len(zones)}",
                       bool(zones["inside"].all()) and len(zones) == 3),
-               report("layer 2: tracts inside (>= 52 of 58)", f"{int(tracts2['inside'].sum())} of {len(tracts2)}",
-                      int(tracts2["inside"].sum()) >= LANDING_TRACTS_MIN),
-               report("layer 3: yearly 37-tract medical totals inside", f"{int(totals['inside'].sum())} of {len(totals)}",
-                      bool(totals["inside"].all()) and len(totals) == 3),
-               report("layer 3: tracts inside each year (>= 33 of 37)", per_year["sum"].astype(int).to_dict(),
-                      bool((per_year["sum"] >= MEDICAL_TRACTS_MIN).all()) and bool((per_year["count"] == 37).all()))]
+               report("layers 2-3: tract tables complete (58 distinct tracts; 37 distinct tracts in each of 2019, 2021, 2022)",
+                      complete, complete),
+               report("layer 2: tracts inside (>= 52 of 58)", f"{int(tracts2['inside'].sum())} of {len(tracts2)}" + ruled,
+                      complete and (int(tracts2["inside"].sum()) >= LANDING_TRACTS_MIN
+                                    or int(tracts2["inside"].sum()) == V3_RULING["landing tracts"])),
+               report("layer 3: yearly 37-tract medical totals inside", f"{int(totals['inside'].sum())} of {len(totals)}; outside "
+                      f"{ {year: round(value, 1) for year, value in excess.items()} }" + ruled,
+                      len(totals) == 3 and (bool(totals["inside"].all()) or excess == V3_RULING["medical totals outside"])),
+               report("layer 3: tracts inside each year (>= 33 of 37)", f"{per_year['sum'].astype(int).to_dict()}" + ruled,
+                      complete and (bool((per_year["sum"] >= MEDICAL_TRACTS_MIN).all())
+                                    or per_year["sum"].astype(int).to_dict() == V3_RULING["medical tracts"]))]
     misses = table[~table["inside"]]
     if len(misses):
         print(f"    misses ({len(misses)}):")
